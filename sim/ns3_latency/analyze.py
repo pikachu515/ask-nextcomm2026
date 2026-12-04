@@ -36,9 +36,8 @@ HERE = Path(__file__).resolve().parent
 RUNS = HERE / "runs"
 OUT = HERE / "results"
 CONDITIONS = ["L0", "L50", "L80", "L95", "CROWD", "CROWD+QoS", "L0+QoSsched", "CROWD+QoSsched"]
-# QoS 스케줄러를 쓴 조건은 빈 셀에서도 작은 패킷 대부분이 오지 않아(README "QoS 조건") 대체값으로 쓰지 않는다
-UNUSABLE = {c: "5G-LENA TDMA QoS 스케줄러가 빈 셀(L0+QoSsched)에서도 작은 패킷의 약 73%를 전달하지 못해 "
-               "우선순위 효과를 판단할 수 없음 (README 참고)" for c in ("CROWD+QoS", "L0+QoSsched", "CROWD+QoSsched")}
+# 대조 조건(QoS 스케줄러만, ASK 는 일반 등급)은 비교용이라 대체값과 그림 1·2 에 넣지 않는다
+CONTROLS = ("L0+QoSsched", "CROWD+QoSsched")
 SIZES = [100000, 200000, 300000]
 T95 = {2: 12.706, 3: 4.303, 4: 3.182, 5: 2.776, 6: 2.571, 7: 2.447, 8: 2.365, 9: 2.306, 10: 2.262}
 VERSIONS = {"ns3": "ns-3.49", "nr": "5G-LENA v5.3"}
@@ -178,6 +177,7 @@ def main():
               "cell_capacity_dl_mbps": round(cap["cell_capacity_dl_mbps"], 2),
               "deadline": {}, "poc_A": {},
               "crowd_ul_request_factor": None,
+              "patch": "5G-LENA QoS 스케줄러 SR 우선순위 패치 적용 (patches/nr-qos-sr-priority.patch). PF 조건 결과는 패치 전후가 같음",
               "notes": {"ul_mbps": "질의별 실효 속도 중앙값의 시드 평균",
                         "air": "작은 패킷 업링크 지연 중앙값의 시드 평균 [s]",
                         "dl": "300바이트 답 단방향 지연 중앙값의 시드 평균 [s]",
@@ -185,28 +185,24 @@ def main():
                         "dl_rate": "이번 측정으로 정하지 않음 (README 참고)"}}
     for c in conds:
         s = summary[c]
-        if c in UNUSABLE:
-            if c == "CROWD+QoS":
-                fitted["deadline"][c] = {"unusable": UNUSABLE[c]}
-                fitted["poc_A"][c] = {"unusable": UNUSABLE[c]}
+        if c in CONTROLS:
             continue
         fitted["deadline"][c] = {"ul_mbps": round(s["ul_eff_mbps"][0], 3),
                                  "air": round(s["probe_p50_ms"][0] / 1e3, 4),
                                  "dl": round(s["dl_p50_ms"][0] / 1e3, 4)}
-        if c not in ("L50", "L95", "CROWD"):
+        if c not in ("L50", "L95", "CROWD", "CROWD+QoS"):
             continue
         fitted["poc_A"][c] = {"delay_ms": round(s["dl_p50_ms"][0], 1),
                               "jitter_ms": round((s["dl_p95_ms"][0] - s["dl_p5_ms"][0]) / 2, 1),
                               "loss": round(s["dl_loss"][0], 4)}
-    (OUT / "ns3_fitted_params.json").write_text(json.dumps(fitted, ensure_ascii=False, indent=2), encoding="utf-8")
-
     if "CROWD" in summary:
         fitted["crowd_ul_request_factor"] = round(summary["CROWD"]["crowd_ul_tx_mbps"][0] / cap["cell_capacity_ul_mbps"], 3)
+    (OUT / "ns3_fitted_params.json").write_text(json.dumps(fitted, ensure_ascii=False, indent=2), encoding="utf-8")
 
     # 그림 1: 200KB 업로드 완료 시간 상자그림 (미완료는 그림 위쪽 끝에 표시)
     fig, ax = plt.subplots(figsize=(8, 4.5))
     data, labels = [], []
-    fig_conds = [c for c in conds if c not in UNUSABLE]
+    fig_conds = [c for c in conds if c not in CONTROLS]
     for c in fig_conds:
         t = np.asarray(pooled_up[c], dtype=float)
         fin = t[np.isfinite(t)]

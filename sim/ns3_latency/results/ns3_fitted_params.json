@@ -32,7 +32,9 @@
       "dl": 0.0017
     },
     "CROWD+QoS": {
-      "unusable": "5G-LENA TDMA QoS 스케줄러가 빈 셀(L0+QoSsched)에서도 작은 패킷의 약 73%를 전달하지 못해 우선순위 효과를 판단할 수 없음 (README 참고)"
+      "ul_mbps": 0.275,
+      "air": 0.0051,
+      "dl": 0.0017
     }
   },
   "poc_A": {
@@ -52,10 +54,13 @@
       "loss": 0.0132
     },
     "CROWD+QoS": {
-      "unusable": "5G-LENA TDMA QoS 스케줄러가 빈 셀(L0+QoSsched)에서도 작은 패킷의 약 73%를 전달하지 못해 우선순위 효과를 판단할 수 없음 (README 참고)"
+      "delay_ms": 1.7,
+      "jitter_ms": 0.6,
+      "loss": 0.0132
     }
   },
-  "crowd_ul_request_factor": null,
+  "crowd_ul_request_factor": 1.254,
+  "patch": "5G-LENA QoS 스케줄러 SR 우선순위 패치 적용 (patches/nr-qos-sr-priority.patch). PF 조건 결과는 패치 전후가 같음",
   "notes": {
     "ul_mbps": "질의별 실효 속도 중앙값의 시드 평균",
     "air": "작은 패킷 업링크 지연 중앙값의 시드 평균 [s]",

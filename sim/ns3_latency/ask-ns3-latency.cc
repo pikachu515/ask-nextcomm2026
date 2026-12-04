@@ -64,6 +64,7 @@ struct UdpRec
 
 std::vector<UdpRec> g_probe;  // 작은 패킷: seq = 벡터 번호
 std::vector<UdpRec> g_answer; // 답: seq = 벡터 번호
+std::vector<uint32_t> g_sizes = {100000, 200000, 300000}; // 사진 크기 후보 [byte] (1 kB = 1000 B), 균등 선택
 
 // 셀 용량 측정용 (워밍업 이후 받은 바이트)
 uint64_t g_bgUlRxBytes = 0;
@@ -301,8 +302,8 @@ class PhotoUploader : public Application
     void NewQuery()
     {
         double now = Simulator::Now().GetSeconds();
-        static const uint32_t sizes[3] = {100000, 200000, 300000}; // 100·200·300 kB (1 kB = 1000 B)
-        uint32_t bytes = sizes[static_cast<uint32_t>(m_uni->GetValue(0, 3)) % 3];
+        uint32_t k = g_sizes.size();
+        uint32_t bytes = g_sizes[static_cast<uint32_t>(m_uni->GetValue(0, k)) % k];
         m_written += bytes;
         if (InWindow(now))
         {
@@ -487,6 +488,7 @@ main(int argc, char* argv[])
     std::string pattern = "DL|DL|DL|S|UL|"; // DDDSU, S = DL 데이터 + UL 제어
     uint32_t rlcBuf = 2 * 1024 * 1024;
     uint32_t seed = 1;
+    std::string sizesKb = "100,200,300";
     double rMin = 50.0, rMax = 300.0;
     int dedicated = -1; // -1: qos 를 따름. 0/1: 전용 흐름만 따로 켜고 끔 (진단용)
     bool tdma = true; // OFDMA는 포화 시 처리량이 무너지는 현상이 있어 TDMA를 쓴다 (README "바꾼 설정")
@@ -513,6 +515,7 @@ main(int argc, char* argv[])
     cmd.AddValue("pattern", "TDD 패턴", pattern);
     cmd.AddValue("rlcBuf", "RLC 송신 버퍼 [byte]", rlcBuf);
     cmd.AddValue("seed", "시드 (RngRun)", seed);
+    cmd.AddValue("sizesKb", "사진 크기 후보 [kB], 쉼표로 구분 (균등 선택)", sizesKb);
     cmd.AddValue("filter", "결과에 영향 없는 신호 거르기 (계산량 절감, 비트 1·2)", g_filterMode);
     cmd.AddValue("dedicated", "ASK 전용 QoS 흐름 (-1: qos 를 따름)", dedicated);
     cmd.AddValue("tdma", "TDMA 스케줄러 사용 (false 면 OFDMA)", tdma);
@@ -520,6 +523,15 @@ main(int argc, char* argv[])
     cmd.AddValue("rMax", "단말 최대 거리 [m]", rMax);
     cmd.Parse(argc, argv);
 
+    g_sizes.clear();
+    {
+        std::stringstream ss(sizesKb);
+        std::string tok;
+        while (std::getline(ss, tok, ','))
+        {
+            g_sizes.push_back(static_cast<uint32_t>(std::stod(tok) * 1000));
+        }
+    }
     RngSeedManager::SetSeed(20261218);
     RngSeedManager::SetRun(seed);
 
@@ -776,7 +788,7 @@ main(int argc, char* argv[])
     meta << "mode," << mode << "\nseed," << seed << "\nnum_ask_ue," << numAskUe << "\nnum_probe_ue,"
          << numProbeUe << "\nnum_bg_ue," << numBgUe << "\nlam," << lam << "\nbg_ul_mbps," << bgUlTotal
          << "\nbg_dl_mbps," << bgDlTotal << "\ncrowd," << crowd << "\ncrowd_ul_mbps," << crowdUlMbps
-         << "\nqos," << qos << "\npattern," << pattern << "\nwarmup," << g_warmup << "\nsim_time," << g_simTime
+         << "\nsizes_kb," << sizesKb << "\nqos," << qos << "\npattern," << pattern << "\nwarmup," << g_warmup << "\nsim_time," << g_simTime
          << "\ncrowd_ul_tx_mbps," << g_crowdTxBytes * 8.0 / win / 1e6 << "\nsched,"
          << (tdma ? "Tdma" : "Ofdma") << (qos ? "Qos" : "PF") << "\ndedicated_flow,"
          << (dedicated == 1 || (dedicated < 0 && qos)) << "\nbg_ul_rx_mbps," << g_bgUlRxBytes * 8.0 / win / 1e6 << "\nbg_dl_rx_mbps,"

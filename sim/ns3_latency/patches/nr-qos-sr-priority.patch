@@ -1,0 +1,25 @@
+diff --git a/model/nr-mac-scheduler-ue-info-qos.h b/model/nr-mac-scheduler-ue-info-qos.h
+index 1fe0b70..d19689e 100644
+--- a/model/nr-mac-scheduler-ue-info-qos.h
++++ b/model/nr-mac-scheduler-ue-info-qos.h
+@@ -313,6 +313,20 @@ class NR_EXPORT NrMacSchedulerUeInfoQos : public NrMacSchedulerUeInfo
+                                                        ueMinPriority);
+             }
+         }
++        // A UE that only sent a scheduling request has no BSR yet, hence no active LC.
++        // Without this, its priority stays at 100, its QoS weight (100 - P) becomes 0 and,
++        // with TDMA, it is never granted while any backlogged UE exists. Use the priority
++        // of its configured UL LCs instead.
++        if (ueMinPriority == 100 && ue.first->m_srBytesPending > 0)
++        {
++            for (const auto& ueLcg : ue.first->m_ulLCG)
++            {
++                for (const auto lcId : ueLcg.second->GetLCId())
++                {
++                    ueMinPriority = std::min(ueMinPriority, ueLcg.second->GetLC(lcId)->m_priority);
++                }
++            }
++        }
+         return ueMinPriority;
+     }
+ 

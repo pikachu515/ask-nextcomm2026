@@ -9,6 +9,7 @@
 실행
   python run_ns3.py --ns3-dir ~/ns-3-dev --jobs 12
   python run_ns3.py --ns3-dir ~/ns-3-dev --only L50 --seeds 2   # 빠른 확인
+  python run_ns3.py --ns3-dir ~/ns-3-dev --sizes-kb 30 --only L0 L50 L95 CROWD   # 사진 크기 30KB
 """
 from __future__ import annotations
 
@@ -66,8 +67,9 @@ def read_meta(tag: str) -> dict:
         return {row["key"]: row["value"] for row in csv.DictReader(f)}
 
 
-def tag_of(cond: str, seed: int) -> str:
-    return f"{cond.replace('+', '_')}_s{seed}"
+def tag_of(cond: str, seed: int, sizes: str | None = None) -> str:
+    pre = f"S{sizes.replace(',', '-')}_" if sizes else ""
+    return f"{pre}{cond.replace('+', '_')}_s{seed}"
 
 
 def main():
@@ -77,12 +79,14 @@ def main():
     ap.add_argument("--seeds", type=int, default=10)
     ap.add_argument("--only", nargs="*", default=None, help="돌릴 조건만 (기본: 전부)")
     ap.add_argument("--no-build", action="store_true")
+    ap.add_argument("--sizes-kb", default=None, help="사진 크기 [kB], 쉼표로 구분. 기본(없음)은 100,200,300")
+    ap.add_argument("--binary", type=Path, default=None, help="빌드된 실행 파일을 직접 지정")
     a = ap.parse_args()
     ns3 = a.ns3_dir.expanduser().resolve()
     RUNS.mkdir(exist_ok=True)
     if not a.no_build:
         build(ns3)
-    b = binary(ns3)
+    b = a.binary.resolve() if a.binary else binary(ns3)
     seeds = list(range(1, a.seeds + 1))
 
     with ThreadPoolExecutor(a.jobs) as ex:
@@ -119,7 +123,9 @@ def main():
                 elif cond.endswith("+QoSsched"):
                     args += ["--qos=1", "--dedicated=0"]
                 args += [f"--drain={DRAIN}", f"--seed={s}"]
-                jobs.append(ex.submit(run_one, b, tag_of(cond, s), args))
+                if a.sizes_kb:
+                    args.append(f"--sizesKb={a.sizes_kb}")
+                jobs.append(ex.submit(run_one, b, tag_of(cond, s, a.sizes_kb), args))
         for j in jobs:
             print(*j.result(), flush=True)
 
