@@ -129,8 +129,10 @@ def make_requests(seed, p):
     return reqs
 
 
-def run(reqs, p, net, ai, admit, fallback=False):
-    """두 줄(통신, AI)을 차례로 지나는 사건 기반 계산. 각 줄은 서버 하나, 처리 중에는 끼어들지 않는다."""
+def run(reqs, p, net, ai, admit, fallback=False, edge_only=False):
+    """두 줄(통신, AI)을 차례로 지나는 사건 기반 계산. 각 줄은 서버 하나, 처리 중에는 끼어들지 않는다.
+    edge_only=True 이면 엣지 서버가 볼 수 있는 것만 쓴다: 미리 거르기·축약 판단은 AI 줄에서만 하고,
+    도착 시점 예측에서 통신 줄 상태는 모른다고 본다 (기지국 스케줄러를 제어·관찰하지 않음)."""
     mean_ai = p["ai_mean"]
     key = {"fifo": lambda r: r["t"], "edf": lambda r: r["dl"]}
     events = [(r["t"], 0, i) for i, r in enumerate(reqs)]   # (시각, 단계, 요청 번호)
@@ -146,14 +148,15 @@ def run(reqs, p, net, ai, admit, fallback=False):
         while q[stage] and not busy[stage]:
             _, _, i = heapq.heappop(q[stage])
             r = reqs[i]
-            if admit:
+            gate = not (edge_only and stage == 1)
+            if admit and gate:
                 rest = (r["s_ul"] if stage == 1 else 0.0) + mean_ai + p["dl"]
                 # 지금 시작해도 차가 다 서기 전에 답이 못 간다 → 어차피 설 차이므로 바로 "확인 불가".
                 # 조금만 늦을 요청은 거르지 않는다 (감속 중에 답이 오면 차는 다시 간다)
                 if now + rest > r["dl"] + r["v"] / p["a"]:
                     done[i] = (now + p["dl"], True)
                     continue
-            if fallback:
+            if fallback and gate:
                 # 줄 맨 앞에서 다시 확인: 차가 다 서기 전에 답이 못 가면 AI를 거치지 않고 축약 응답
                 rest = (r["s_ul"] if stage == 1 else 0.0) + mean_ai + p["dl"]
                 if now + rest > r["dl"] + r["v"] / p["a"]:
@@ -170,8 +173,12 @@ def run(reqs, p, net, ai, admit, fallback=False):
         앞선 요청(마감이 같거나 이른 요청)의 처리량만 세고, 이후 도착은 모른다고 본다. AI 처리 시간은 평균값을 쓴다."""
         r = reqs[i]
         d = r["dl"]
-        ahead = [reqs[j] for _, _, j in q[1] if reqs[j]["dl"] <= d]
-        t_ul = (max(0.0, busy_end[1] - now) if busy[1] else 0.0) + sum(x["s_ul"] for x in ahead) + r["s_ul"]
+        if edge_only:
+            ahead = []
+            t_ul = r["s_ul"]
+        else:
+            ahead = [reqs[j] for _, _, j in q[1] if reqs[j]["dl"] <= d]
+            t_ul = (max(0.0, busy_end[1] - now) if busy[1] else 0.0) + sum(x["s_ul"] for x in ahead) + r["s_ul"]
         n_ai = sum(1 for _, _, j in q[2] if reqs[j]["dl"] <= d) + len(ahead) + (1 if busy[2] else 0)
         est = max(now + t_ul, now + n_ai * mean_ai) + mean_ai + p["dl"]
         if est <= d:

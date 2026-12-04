@@ -54,7 +54,7 @@ $$\mathrm{Valid}_{ij} = S_j \wedge C_{ij} \wedge (\Delta_{ij} \le \mathrm{TTL}_j
 
 ## 모의실험 결과
 
-모든 결과는 **가정값 기반** 모의실험이며, 실제 도로나 5G 망에서 측정한 값이 아닙니다.
+모든 결과는 **가정값 기반** 모의실험이며, 실제 도로나 5G 망에서 측정한 값이 아닙니다. 5G 셀 지연은 ns-3 5G-LENA 시뮬레이터 값입니다.
 
 | 모의실험 | 비교 | 결과 | 코드 |
 |---|---|---|---|
@@ -62,8 +62,9 @@ $$\mathrm{Valid}_{ij} = S_j \wedge C_{ij} \wedge (\Delta_{ij} \le \mathrm{TTL}_j
 | SafeLink 전송 | 도착 순서 → 필요할 때만 두 경로 | 긴급 정보 제시간 전달률 **53.9% → 96.2%** (긴급 순서만으로 92.1%, 두 경로 +4%p) | [safelink](sim/safelink) |
 | 정전 사전 알림 | 교차로 응답 → + 신호 꺼짐 사전 알림 | 차량 질의 **16% 감소** (원격 관제사 요청 5% 감소), 차로 점유 추가 6.8% 감소 | [blackout](sim/blackout) |
 | 정보 선택 | 전체 순환 방송 → AoI·폐색·TTC 선택 | 필수 보행자 정보 누락 **36.4% → 7.0%**, 사용 자원 1/3 | [selection](sim/selection) |
-| 마감시각 순서 | 도착 순서 → 통신·AI 통합 마감 순서 | 마감 내 응답 **92.5% → 98.3%** | [deadline](sim/deadline) |
+| 마감시각 순서 | 도착 순서 → 통신·AI 통합 마감 순서 | 마감 내 응답 **92.5% → 98.3%** (엣지가 전송 허가로 ASK 차량의 업로드 순서를 정하는 경우. AI 순서만이면 93.8%) | [deadline](sim/deadline) |
 | 교통 영향 (SUMO) | 도착 순서 → 마감 순서 + 사전 회신 → + 단계적 대응 | 처리 용량 초과 시 응답 지연에 따른 교통 손실 **24.8 → 5.7 → 1.15 차량·분** (시드 10개). 마감 순서만 적용하면 오히려 증가(29.3) | [sumo_crossing](sim/sumo_crossing) |
+| 5G 셀 지연 (ns-3) | 사진 질의(100~300KB) → 10KB 질의, 셀 하나 | 혼잡 시 병목은 업로드. 마감 내 응답 **33.5~60.0% → 91.7~95.5%** (평소 도심~인파 밀집, 시뮬레이션 값). SUMO 교통 손실 약 6~12 → 1 차량·분 | [ns3_latency](sim/ns3_latency) |
 | 민감도 분석 | 가정값 22개를 하나씩 불리하게 변경 | 22개 조건 모두 효과 방향 유지. 불리한 값 10개를 동시에 적용하면 효과 없음(−0.5%) | [sensitivity](sim/sensitivity) |
 
 <p align="center"><img src="assets/fig10_sim_summary.png" width="95%" alt="모의실험 요약"></p>
@@ -98,6 +99,8 @@ python sim/selection/selection_sim.py
 python sim/deadline/deadline_sim.py
 python sim/sumo_crossing/crossing_sumo.py
 python sim/sensitivity/sensitivity.py
+python sim/ns3_latency/apply_small_query.py   # ns-3 결과 CSV 사용. ns-3 자체 실행은 Linux 필요
+python sim/ns3_latency/apply_to_sumo.py
 python sim/deadline/hand_examples.py
 ```
 
@@ -116,7 +119,8 @@ ask-nextcomm2026/
 │   ├── selection/                  AoI·폐색·TTC 기반 정보 선택
 │   ├── deadline/                   통신·AI 마감시각 순서 처리
 │   ├── sumo_crossing/              SUMO 교차로 교통 영향
-│   └── sensitivity/                가정값 민감도 분석
+│   ├── sensitivity/                가정값 민감도 분석
+│   └── ns3_latency/                ns-3 5G-LENA 셀 하나 질의·응답 지연
 ├── poc/                            실통신 PoC (UDP + 링크 에뮬레이터, 시연 화면)
 ├── assets/                         README 그림
 └── requirements.txt
@@ -124,6 +128,6 @@ ask-nextcomm2026/
 
 ## 향후 계획
 
-- 5G 통신 시뮬레이터(ns-3 5G-LENA)를 이용한 방송·개별 전송의 실제 무선 자원 비용 측정
+- ns-3 5G-LENA 다중 셀 확장과 방송·개별 전송의 무선 자원 비용 측정 (셀 하나의 질의·응답 지연은 완료)
 - SUMO 실험의 신호 교차로 및 다수 교차로 확장
 - 노변 센서와 시험용 무선 장비를 이용한 교차로 응답 과정 실물 시연
