@@ -122,6 +122,7 @@ ask-nextcomm2026/
 │   ├── sensitivity/                가정값 민감도 분석
 │   └── ns3_latency/                ns-3 5G-LENA 셀 하나 질의·응답 지연
 ├── poc/                            실통신 PoC (UDP + 링크 에뮬레이터, 시연 화면)
+├── final/                          본선 준비 인수인계, 시연 영상, 검증 기록
 ├── assets/                         README 그림
 └── requirements.txt
 ```
