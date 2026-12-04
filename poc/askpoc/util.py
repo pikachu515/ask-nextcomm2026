@@ -11,7 +11,7 @@ import threading
 def enable_high_res_timer():
     """Windows 기본 타이머 간격(약 15.6ms)을 1ms로 줄인다. 관리자 권한은 필요 없다.
 
-    지연 에뮬레이션과 AI 처리 시간 흉내가 ms 단위로 맞도록 하기 위함이다.
+    지연 에뮬레이션과 AI 처리 시간 모사가 ms 단위로 맞도록 하기 위함이다.
     """
     if sys.platform == "win32":
         try:

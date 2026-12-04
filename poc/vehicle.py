@@ -1,4 +1,4 @@
-"""차량 단말 묶음(fleet): 교차로로 다가오는 무인 차량 여러 대를 한 프로세스에서 흉내낸다.
+"""차량 단말 묶음(fleet): 교차로로 다가오는 무인 차량 여러 대를 한 프로세스에서 모사한다.
 
 차량마다 정지선까지 거리 L과 속도 v로 응답 마감 D_net을 계산하고, 질의(Q)를 보낸다.
 차량 묶음은 경로마다 UDP 소켓 하나를 쓴다 (경로 A = 기지국 경유, 경로 B = 직접통신).
@@ -12,7 +12,7 @@
           A가 나빠지는 순간, 답을 못 받은 질의를 바로 두 경로로 다시 보낸다.
         - 상태 알림(비콘): 답을 받기 전까지 0.3초마다 B로 "여기 있음, 마감까지 x초"를 알린다.
           서버는 이것으로 ① 사전 알림을 보낼 수 있다.
-        - 마감까지 쓸 만한 답이 없으면 ③ 서행 통과(자기 시야 안에서 멈출 수 있는 속도),
+        - 마감까지 유효한 응답이 없으면 ③ 서행 통과(자기 시야 안에서 멈출 수 있는 속도),
           시야가 너무 짧으면 ④ 정지선 정지.
 
 차량 화면 상태: 대기 중 → 정상 통과 | 축약 응답 | 서행 통과 | 정지선 정지
@@ -107,6 +107,7 @@ class Vehicle:
         self.att = 0
         self.q_answered = True
         self.next_retry = 0.0
+        self.next_recheck = 0.0    # '사람 있음/모름'을 받은 뒤 새로 물어볼 수 있는 시각
         self.next_beacon = 0.0
         self.qpaths: set[str] = set()
         # 받은 정보
@@ -114,10 +115,11 @@ class Vehicle:
         self.info = None           # clear | ped | unknown
         self.info_kind = None
         self.info_t = None
-        self.src = None            # 마감 전에 받은 쓸 만한 정보의 출처: full | coarse | push
+        self.src = None            # 마감 전에 받은 유효 정보의 출처: full | coarse | push
         self.apath = ""            # 그 정보를 먼저 배달한 경로
         self.dup_dropped = ""      # 버린 사본이 지나온 경로
         self.resolved_t = None
+        self.ped_t = None          # 마감 전에 '사람 있음'을 처음 받은 시각 (양보 정지의 응답 시간)
         # 판정
         self.decided = False
         self.mode = "wait"         # wait | normal | coarse | creep | stop
@@ -126,6 +128,12 @@ class Vehicle:
         self.stopped_once = False
         self.stop_s = 0.0
         self.exit_t = None
+
+    def answer_t(self):
+        """판단에 쓴 답이 도착한 시각. 양보 정지는 '사람 있음' 도착 시각"""
+        if self.reason == "ped":
+            return self.ped_t
+        return self.resolved_t
 
     def provisional_mode(self):
         if self.decided:
@@ -184,6 +192,8 @@ class Fleet:
         self.ctrl = UdpSock(self.loop, ch, cp, self.on_ctrl, name="fleet-ctrl")
         self.telemetry = parse_addr(args.telemetry)
         self.retry_s = args.retry_ms / 1000
+        self.recheck_s = args.recheck_ms / 1000
+        self.recheck_unknown_s = args.recheck_unknown_ms / 1000
         self.urgent_s = args.urgent_ms / 1000
         self.probe_s = args.probe_ms / 1000
         self.beacon_s = args.beacon_ms / 1000
@@ -205,6 +215,8 @@ class Fleet:
         self.by_id: dict[str, Vehicle] = {}
         self.events = deque(maxlen=40)
         self.ev_seq = 0
+        self.pk = deque(maxlen=60)  # 실제로 보내고 받은 질의·응답 패킷 (시각, 방향, 경로, 종류, 번호, 바이트)
+        self.pk_seq = 0
         self.mon = {p: PathMonitor(p, now) for p in PATHS}
         self.probe_seq = 0
         self.c = Counter()
@@ -262,7 +274,9 @@ class Fleet:
                "dual": len(paths) > 1, "v": round(veh.v0, 2), "d": round(veh.x, 1)}
         for p in paths:
             msg["path"] = p
-            self.socks[p].sendto(encode(msg), self.dest[p])
+            data = encode(msg)
+            self.socks[p].sendto(data, self.dest[p])
+            self.log_pkt(now, "up", p, "질의" if veh.att == 1 else "질의 재전송", veh.qid, len(data))
             self.c[f"q_sent_{p}"] += 1
         self.c["q_attempts"] += 1
         if veh.att > 1:
@@ -271,6 +285,8 @@ class Fleet:
             self.c["q_extra"] += 1
         if reason == "switch":
             self.c["switch_resends"] += 1
+        if reason == "recheck":
+            self.c["rechecks"] += 1
         veh.qpaths.update(paths)
         veh.next_retry = now + self.retry_s
 
@@ -296,12 +312,19 @@ class Fleet:
                 self.c["probes"] += 1
 
     # ------------------------------------------------------------------ 받기
+    def log_pkt(self, now, d, path, kind, ref, nbytes):
+        self.pk_seq += 1
+        self.pk.append([self.pk_seq, round(now - self.t0, 3), d, path, kind, ref, nbytes])
+
     def on_packet(self, path, data):
         msg = decode(data)
         if not msg or self.state != "running":
             return
         now = self.loop.time()
         t = msg.get("t")
+        if t == "AN" and msg.get("run") == self.run:
+            k = {"full": "AI 응답", "coarse": "축약 응답", "push": "사전 알림"}.get(msg.get("kind"), "응답")
+            self.log_pkt(now, "down", path, f"{k}({INFO_KO.get(msg.get('info'), '-')})", msg.get("mid"), len(data))
         if t == "PO":
             if self.ask:
                 self.mon[path].pong(msg.get("seq"), now)
@@ -325,6 +348,10 @@ class Fleet:
         self.c[f"rx_{kind}"] += 1
         if msg.get("qid") == veh.qid:
             veh.q_answered = True
+        if info != "clear":
+            # 답을 받았으므로 같은 질의는 다시 보내지 않는다. 상황이 바뀌었는지는 천천히 다시 묻는다
+            # (ASK 는 서버가 '사람 없음'으로 바뀌면 사전 알림으로 먼저 알려 준다. '모름'은 AI 전체 응답이 뒤따른다)
+            veh.next_recheck = now + (self.recheck_unknown_s if info == "unknown" else self.recheck_s)
         if veh.x <= 0 or (veh.decided and veh.mode in ("normal", "coarse")):
             return  # 이미 정지선을 지났거나 통과를 확정함
         if veh.info == "clear" and veh.info_kind == "full" and kind != "full":
@@ -352,6 +379,8 @@ class Fleet:
                     veh.resume()
                     self.event("resume", veh.id, f"늦은 응답 도착 → 다시 출발 ({PATH_KO[path]})")
         elif info == "ped" and not veh.decided:
+            if veh.ped_t is None and now <= veh.deadline:
+                veh.ped_t = now
             self.event("ped", veh.id, f"{'축약 응답' if kind != 'full' else '전체 응답'}: 사람 있음 → 정지 예정")
         elif info == "unknown" and not veh.decided:
             self.event("unknown", veh.id, f"축약 응답: 모름 ← {PATH_KO[path]}")
@@ -424,8 +453,11 @@ class Fleet:
             for veh in list(self.active.values()):
                 if not veh.decided and now >= veh.deadline:
                     self.decide(veh, now)
-                if veh.x > 0 and veh.info != "clear" and now >= veh.next_retry:
-                    self.send_query(veh, now)
+                if veh.x > 0 and veh.info != "clear":
+                    if not veh.q_answered and now >= veh.next_retry:
+                        self.send_query(veh, now)          # 답이 없는 질의: 같은 질의 번호로 다시 보냄
+                    elif veh.q_answered and now >= veh.next_recheck:
+                        self.send_query(veh, now, reason="recheck")  # '사람 있음/모름' 뒤 새 질의
                 if self.ask and veh.x > 0 and veh.info != "clear" and now >= veh.next_beacon:
                     self.send_beacon(veh, now)
                 veh.move(now, dt)
@@ -455,8 +487,8 @@ class Fleet:
                 pp["ontime"] += 1
                 if v.src:
                     src[v.src] += 1
-                if v.resolved_t is not None:
-                    resp.append(v.resolved_t - v.t_spawn)
+                if v.answer_t() is not None:
+                    resp.append(v.answer_t() - v.t_spawn)
             if v.reason == "ped":
                 modes["stop_ped"] += 1
             if v.exit_t is not None:
@@ -465,7 +497,8 @@ class Fleet:
         resp.sort()
         return {
             "spawned": len(self.records), "scheduled": len(self.schedule), "judged": judged,
-            "ontime": ontime, "late": judged - ontime, "pending": len(self.records) - judged,
+            "ontime": ontime, "ontime_pct": round(100 * ontime / judged, 1) if judged else None,
+            "late": judged - ontime, "pending": len(self.records) - judged,
             "modes": dict(modes), "src": dict(src),
             "full_stops": sum(1 for v in self.records if v.stopped_once),
             "delay_avg_s": round(loss_sum / loss_n, 3) if loss_n else 0.0, "exited": loss_n,
@@ -488,7 +521,7 @@ class Fleet:
                 "D": round(v.D, 2), "rem": round(v.deadline - now, 2),
                 "m": v.provisional_mode(), "ok": v.ontime, "src": v.src or "",
                 "qp": "+".join(p for p in PATHS if p in v.qpaths), "ap": v.apath, "dd": v.dup_dropped,
-                "rt": None if v.resolved_t is None else round(v.resolved_t - v.t_spawn, 2),
+                "rt": None if v.answer_t() is None else round(v.answer_t() - v.t_spawn, 2),
                 "kin": v.kin, "ex": v.exit_t is not None, "rs": v.reason,
                 "inf": v.info or "", "sg": round(v.sight, 1), "age": round(now - v.t_spawn, 2),
             })
@@ -496,6 +529,7 @@ class Fleet:
             "t": round(now - self.t0, 2), "vehicles": vs, "stats": self.stats(now),
             "mon": {p: self.mon[p].view() for p in PATHS} if self.ask else None,
             "events": list(self.events)[-14:],
+            "pk": list(self.pk)[-16:],
         })
         return snap
 
@@ -524,6 +558,8 @@ def build_parser():
     ap.add_argument("--bind-b", default="127.0.0.1", help="경로 B에 쓸 내 IP (다중 기기: Wi-Fi/LAN 쪽 IP)")
     ap.add_argument("--ctrl", default="127.0.0.1:0", help="제어 수신 주소 (상태 보고도 여기서 보냄)")
     ap.add_argument("--retry-ms", type=float, default=500.0, help="답이 없을 때 다시 묻는 간격")
+    ap.add_argument("--recheck-ms", type=float, default=1500.0, help="'사람 있음' 답을 받은 뒤 새로 묻는 간격")
+    ap.add_argument("--recheck-unknown-ms", type=float, default=3000.0, help="'모름' 답을 받은 뒤 새로 묻는 간격 (ASK는 AI 전체 응답이 뒤따름)")
     ap.add_argument("--urgent-ms", type=float, default=200.0, help="ASK: 마감이 이보다 짧으면 두 경로")
     ap.add_argument("--probe-ms", type=float, default=100.0, help="ASK: 경로 점검 간격")
     ap.add_argument("--beacon-ms", type=float, default=300.0, help="ASK: 상태 알림 간격")

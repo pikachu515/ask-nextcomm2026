@@ -2,8 +2,8 @@
 
 차량이 "지나가도 되나요?"(Q)를 보내면 서버는 두 줄을 차례로 거쳐 답한다.
 
-  ① AI 처리 줄   : AI가 차량 질의를 하나씩 처리한다 (처리 시간은 흉내: 평균 80ms, 로그정규)
-  ② 하향 전송 줄 : 경로마다 초당 보낼 수 있는 건수가 정해져 있다 (기지국 무선 자원 흉내)
+  ① AI 처리 줄   : AI가 차량 질의를 하나씩 처리한다 (처리 시간은 모사: 평균 80ms, 로그정규)
+  ② 하향 전송 줄 : 경로마다 초당 보낼 수 있는 건수가 정해져 있다 (기지국 무선 자원 모사)
 
 방식(--policy)
   fifo  기존 방식. 두 줄 모두 도착 순서. 질의가 들어온 경로(기지국 A)로만 답한다.
@@ -34,7 +34,8 @@ PATHS = ("A", "B")
 
 class Job:
     """AI 처리를 기다리는 질의 하나."""
-    __slots__ = ("qid", "vid", "fid", "t_rx", "send_by", "dual", "paths", "seq", "svc", "first_path", "run", "t_done")
+    __slots__ = ("qid", "vid", "fid", "t_rx", "send_by", "dual", "paths", "seq", "svc", "first_path", "run", "t_done",
+                 "followup")
 
     def __init__(self, **kw):
         for k, v in kw.items():
@@ -43,7 +44,7 @@ class Job:
 
 class VehInfo:
     """서버가 알고 있는 접근 차량 (질의 또는 상태 알림으로 알게 됨)."""
-    __slots__ = ("vid", "fid", "last", "send_by", "has_query", "answered", "pushes", "last_push")
+    __slots__ = ("vid", "fid", "last", "send_by", "has_query", "answered", "pushes", "last_push", "need_clear")
 
     def __init__(self, vid, fid, now):
         self.vid, self.fid, self.last = vid, fid, now
@@ -52,6 +53,7 @@ class VehInfo:
         self.answered = False
         self.pushes = 0
         self.last_push = -1e9
+        self.need_clear = False   # '사람 있음/모름'을 알려 준 차: 사람 없음으로 바뀌면 먼저 알려 준다
 
 
 class SendItem:
@@ -107,7 +109,8 @@ class EdgeServer:
         self.max_sq = {p: 0 for p in PATHS}
         self.c = {k: 0 for k in (
             "queries", "dup_copies", "retries_rx", "resent", "ai_done", "full", "coarse", "push",
-            "ans_msgs", "ans_extra", "sent_A", "sent_B", "late_sends", "beacons", "pings", "no_addr")}
+            "ans_msgs", "ans_extra", "sent_A", "sent_B", "late_sends", "beacons", "pings", "no_addr",
+            "followups", "clear_push")}
         self.c["coarse_info"] = {"clear": 0, "ped": 0, "unknown": 0}
         self.ai_wake.set()
 
@@ -175,7 +178,8 @@ class EdgeServer:
         rtt = float(msg.get("rtt", 0)) / 1000
         self.seq += 1
         job = Job(qid=qid, vid=vid, fid=fid, t_rx=now, send_by=now + rem - rtt, dual=dual,
-                  paths={path}, seq=self.seq, svc=None, first_path=path, run=self.run, t_done=None)
+                  paths={path}, seq=self.seq, svc=None, first_path=path, run=self.run, t_done=None,
+                  followup=False)
         self.jobs[qid] = job
         self.aiq.append(job)
         self.c["queries"] += 1
@@ -208,7 +212,7 @@ class EdgeServer:
     # ------------------------------------------------------------------ AI 처리 줄
     def _ai_order(self):
         if self.ask:
-            return sorted(self.aiq, key=lambda j: (j.send_by, j.seq))
+            return sorted(self.aiq, key=lambda j: (j.followup, j.send_by, j.seq))
         return list(self.aiq)
 
     def _cur_remaining_est(self, now):
@@ -224,6 +228,8 @@ class EdgeServer:
         now = self.loop.time()
         t = now + self._cur_remaining_est(now)
         for j in self._ai_order():
+            if j.followup:
+                continue
             if t + self.ai_mean > j.send_by:
                 self.aiq.remove(j)
                 self.send_coarse(j)
@@ -234,7 +240,7 @@ class EdgeServer:
         if not self.aiq:
             return None
         if self.ask:
-            j = min(self.aiq, key=lambda x: (x.send_by, x.seq))
+            j = min(self.aiq, key=lambda x: (x.followup, x.send_by, x.seq))
             self.aiq.remove(j)
             return j
         return self.aiq.pop(0)
@@ -247,7 +253,7 @@ class EdgeServer:
                 await self.ai_wake.wait()
                 continue
             now = self.loop.time()
-            if self.ask and now + self.ai_mean > job.send_by:
+            if self.ask and not job.followup and now + self.ai_mean > job.send_by:
                 self.send_coarse(job)
                 continue
             job.svc = model.ai_service_time(self.seed, job.qid, self.ai_mean, self.ai_cv)
@@ -292,11 +298,20 @@ class EdgeServer:
         v = self.vehicles.get(job.vid)
         if v:
             v.answered = True
+            v.need_clear = info != "clear"
 
     def send_coarse(self, job: Job):
         info = self.sensor()
         self.c["coarse_info"][info] += 1
         self.send_answer(job, "coarse", info)
+        if info == "unknown" and job.run == self.run:
+            # '모름'으로 답한 질의는 AI 작업을 남겨 전체 응답이 뒤따르게 한다. 차는 새 질의 대신 이 답을 기다린다.
+            # 급한 작업 뒤에 처리한다 (followup)
+            job.followup = True
+            self.jobs[job.qid] = job
+            self.aiq.append(job)
+            self.c["followups"] += 1
+            self.ai_wake.set()
 
     def send_push(self, v: VehInfo, now: float):
         """ASK ① 사전 알림: 질의가 오기 전에 교차로가 아는 정보를 먼저 보낸다."""
@@ -309,6 +324,7 @@ class EdgeServer:
             self.enqueue_send(p, msg, v.send_by, v.fid, v.vid, now)
         self.c["push"] += 1
         self.c["ans_extra"] += max(0, len(paths) - 1)
+        v.need_clear = msg["info"] != "clear"
 
     async def push_loop(self):
         while True:
@@ -319,6 +335,10 @@ class EdgeServer:
             for vid, v in list(self.vehicles.items()):
                 if now - v.last > 20:
                     del self.vehicles[vid]
+                    continue
+                if v.need_clear and now - v.last < 1.0 and now - v.last_push >= 0.3 and self.sensor() == "clear":
+                    self.send_push(v, now)   # 보행자가 지나감 → 묻기 전에 '사람 없음'을 먼저 보냄
+                    self.c["clear_push"] += 1
                     continue
                 if v.answered or v.has_query or v.send_by is None or v.pushes >= 3:
                     continue

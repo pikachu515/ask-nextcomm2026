@@ -1,6 +1,6 @@
 {
   "name": "기본 녹화 시나리오 (35초)",
-  "description": "평상시 → 요청 폭주·기지국 혼잡 → 기지국 경로 끊김 → 두 경로 모두 끊김 → 복구",
+  "description": "평상시 → 요청 폭주·기지국 혼잡 → 기지국 경로 단절 → 두 경로 모두 단절 → 복구",
   "seed": 20261204,
   "duration_s": 35,
   "spawn_until_s": 34,
@@ -18,8 +18,8 @@
   "phases": [
     {"t": 0,  "key": "normal",    "label": "평상시",                   "rate": 4,  "A": "A_normal",    "B": "B_normal"},
     {"t": 10, "key": "congest",   "label": "요청 폭주 · 기지국 혼잡",   "rate": 11, "A": "A_congested", "B": "B_normal"},
-    {"t": 20, "key": "a_down",    "label": "기지국 경로 끊김",          "rate": 5,  "A": "A_down",      "B": "B_normal"},
-    {"t": 25, "key": "both_down", "label": "기지국·직접통신 모두 끊김", "rate": 5,  "A": "A_down",      "B": "B_down"},
+    {"t": 20, "key": "a_down",    "label": "기지국 경로 단절",          "rate": 5,  "A": "A_down",      "B": "B_normal"},
+    {"t": 25, "key": "both_down", "label": "기지국·직접통신 모두 단절", "rate": 5,  "A": "A_down",      "B": "B_down"},
     {"t": 30, "key": "recover",   "label": "복구",                     "rate": 4,  "A": "A_normal",    "B": "B_normal"}
   ],
   "presets": {

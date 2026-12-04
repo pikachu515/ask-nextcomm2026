@@ -1,4 +1,4 @@
-"""링크 에뮬레이터: 경로 하나를 흉내내는 UDP 중계 프로세스.
+"""링크 에뮬레이터: 경로 하나를 모사하는 UDP 중계 프로세스.
 
 Windows에는 Linux의 tc netem이 없으므로, 차량과 서버 사이에 이 중계기를 두고
 지나가는 데이터그램에 지연·흔들림(지터)·손실·끊김을 소프트웨어로 준다.
@@ -8,7 +8,7 @@ Windows에는 Linux의 tc netem이 없으므로, 차량과 서버 사이에 이 
 
 - 차량 주소마다 서버 쪽 소켓을 하나씩 만들어, 서버 응답을 원래 차량에게 돌려준다.
 - 손상 값은 제어 포트로 실시간 변경한다 (대시보드 버튼·시나리오).
-- 패킷은 실제 운영체제 UDP 스택을 지난다. 무선 구간 자체는 흉내낸 것이다.
+- 패킷은 실제 운영체제 UDP 스택을 지난다. 무선 구간 자체는 모사한 것이다.
 
 예)
   python link_emulator.py --world ask --name A --listen 127.0.0.1:47211 \
@@ -177,7 +177,7 @@ async def main(args):
 
 
 def build_parser():
-    ap = argparse.ArgumentParser(description="경로 하나를 흉내내는 UDP 링크 에뮬레이터")
+    ap = argparse.ArgumentParser(description="경로 하나를 모사하는 UDP 링크 에뮬레이터")
     ap.add_argument("--world", default="ask", help="이 중계기가 속한 비교 세계 이름 (fifo|ask)")
     ap.add_argument("--name", required=True, help="경로 이름 (A|B)")
     ap.add_argument("--listen", required=True, help="차량 쪽 수신 주소 host:port")

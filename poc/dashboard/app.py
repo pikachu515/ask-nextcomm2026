@@ -58,7 +58,7 @@ BUTTONS = {
 
 def link_state(p: dict) -> str:
     if p.get("down"):
-        return "끊김"
+        return "단절"
     if p.get("loss", 0) >= 0.05 or p.get("delay_ms", 0) >= 50 or 0 < p.get("dl_rate", 0) < 15:
         return "혼잡"
     return "정상"
@@ -360,18 +360,18 @@ class Hub:
         return {
             "world": w, "label": ws["label"], "title": ws["title"], "policy": f.get("policy"),
             "spawned": st.get("spawned", 0), "judged": judged, "pending": st.get("pending", 0),
-            "ontime": ontime, "ontime_pct": round(100 * ontime / judged, 1) if judged else None,
+            "ontime": ontime, "ontime_pct": st.get("ontime_pct"),
             "modes": {m: modes.get(m, 0) for m in MODE_KO}, "stop_ped": modes.get("stop_ped", 0),
             "src": st.get("src") or {}, "full_stops": st.get("full_stops", 0),
             "delay_avg_s": st.get("delay_avg_s", 0.0), "resp_med_ms": st.get("resp_med_ms"),
             "msgs_base": base, "extra_copies": extra,
             "extra_pct": round(100 * extra / base, 1) if base else 0.0,
-            "retries": sends.get("retries", 0), "switch_resends": sends.get("switch_resends", 0),
+            "retries": sends.get("retries", 0), "switch_resends": sends.get("switch_resends", 0), "rechecks": sends.get("rechecks", 0),
             "beacons": sends.get("beacons", 0), "probes": sends.get("probes", 0),
             "dup_dropped_vehicle": sends.get("dup_rx", 0), "dup_dropped_server": sc.get("dup_copies", 0),
             "server": {k: sc.get(k, 0) for k in ("queries", "ai_done", "full", "coarse", "push",
                                                  "ans_msgs", "ans_extra", "sent_A", "sent_B",
-                                                 "late_sends", "resent")},
+                                                 "late_sends", "resent", "followups", "clear_push")},
             "max_aiq": s.get("max_aiq", 0), "max_sq": s.get("max_sq", {}),
             "per_phase": phases,
         }
@@ -462,10 +462,16 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urlparse(self.path).path
-        if path in ("/", "/index.html"):
-            data = (STATIC / "index.html").read_bytes()
+        pages = {"/": "index.html", "/index.html": "index.html", "/old": "legacy.html"}
+        if path in pages or path in ("/common.js",):
+            name = pages.get(path, path.lstrip("/"))
+            f = STATIC / name
+            if not f.exists():
+                self._json({"error": "not found"}, 404)
+                return
+            data = f.read_bytes()
             self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Type", ("application/javascript" if name.endswith(".js") else "text/html") + "; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
