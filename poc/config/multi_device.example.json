@@ -1,0 +1,9 @@
+{
+  "_설명": "IP 네 개를 실제 값으로 바꿔 multi_device.json으로 저장하세요. A = 휴대폰 핫스팟 망, B = Wi-Fi 공유기 또는 유선 LAN 망.",
+  "worlds": ["fifo", "ask"],
+  "server_host":  {"A": "192.168.43.10", "B": "192.168.0.10"},
+  "vehicle_host": {"A": "192.168.43.20", "B": "192.168.0.20"},
+  "dashboard_host": "192.168.0.10",
+  "use_emulator": true,
+  "base_port": 47000
+}

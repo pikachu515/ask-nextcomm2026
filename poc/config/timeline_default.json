@@ -1,0 +1,32 @@
+{
+  "name": "기본 녹화 시나리오 (35초)",
+  "description": "평상시 → 요청 폭주·기지국 혼잡 → 기지국 경로 끊김 → 두 경로 모두 끊김 → 복구",
+  "seed": 20261204,
+  "duration_s": 35,
+  "spawn_until_s": 34,
+  "grace_s": 6,
+  "server": {
+    "ai_mean_ms": 80,
+    "ai_cv": 0.5
+  },
+  "vehicle": {
+    "v_kmh": [30, 60],
+    "L_m": [40, 140],
+    "sight_m": [2, 12],
+    "lanes": 6
+  },
+  "phases": [
+    {"t": 0,  "key": "normal",    "label": "평상시",                   "rate": 4,  "A": "A_normal",    "B": "B_normal"},
+    {"t": 10, "key": "congest",   "label": "요청 폭주 · 기지국 혼잡",   "rate": 11, "A": "A_congested", "B": "B_normal"},
+    {"t": 20, "key": "a_down",    "label": "기지국 경로 끊김",          "rate": 5,  "A": "A_down",      "B": "B_normal"},
+    {"t": 25, "key": "both_down", "label": "기지국·직접통신 모두 끊김", "rate": 5,  "A": "A_down",      "B": "B_down"},
+    {"t": 30, "key": "recover",   "label": "복구",                     "rate": 4,  "A": "A_normal",    "B": "B_normal"}
+  ],
+  "presets": {
+    "A_normal":    {"delay_ms": 15, "jitter_ms": 5,  "loss": 0.005, "down": false, "dl_rate": 30},
+    "A_congested": {"delay_ms": 70, "jitter_ms": 50, "loss": 0.08,  "down": false, "dl_rate": 9},
+    "A_down":      {"delay_ms": 15, "jitter_ms": 5,  "loss": 0.005, "down": true,  "dl_rate": 30},
+    "B_normal":    {"delay_ms": 6,  "jitter_ms": 3,  "loss": 0.01,  "down": false, "dl_rate": 30},
+    "B_down":      {"delay_ms": 6,  "jitter_ms": 3,  "loss": 0.01,  "down": true,  "dl_rate": 30}
+  }
+}

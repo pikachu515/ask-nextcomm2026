@@ -14,10 +14,18 @@
   - 모두에게 방송: c_bc칸 (가장 약한 차에 맞춰야 해서 비쌈), 수신 성공 90%
 
 비교 방식
-  bcast_all  모든 보행자를 돌아가며 방송
-  cpm_like   표준과 비슷한 규칙(약식): 0.5초가 지났거나 1m 넘게 움직인 보행자만 방송
-  ask        가림·충돌까지 남은 시간·정보의 나이로 누구에게 무엇이 필요한지 고르고,
-             필요한 차가 많으면 방송, 적으면 따로 보냄
+  bcast_all      모든 보행자를 돌아가며 방송
+  cpm_like       이전에 쓰던 약식 규칙: 0.5초가 지났거나 1m 넘게 움직인 보행자만 방송
+                 (예전 결과 재현용으로 그대로 둔다. 실제 표준 규칙은 etsi_cpm)
+  etsi_cpm       ETSI TS 103 324 V2.1.1 (2023-06) 협력 인지 메시지(CPM) 생성 규칙.
+                 보행자는 Type-A 객체: 새로 검출됐거나, Type-A 객체 하나라도 마지막 포함 뒤
+                 T_GenCpmMax/2(=0.5초) 이상 지났으면 Type-A 객체 전부를 포함한다(6.1.2.3).
+                 자원이 모자라면 6.1.3.2 객체 효용함수가 낮은 객체부터 뺀다.
+  max_age_first  정보의 나이(AoI)가 가장 큰 (차, 보행자) 쌍부터 따로 보냄.
+                 후보는 ASK와 같은 추정값으로 고른 '길이 겹치는 쌍'이다.
+  ask            가림·충돌까지 남은 시간·정보의 나이로 누구에게 무엇이 필요한지 고르고,
+                 필요한 차가 많으면 방송, 적으면 따로 보냄
+  etsi_cpm_msg   (민감도) etsi_cpm과 같은 규칙에, CPM 한 건이 머리 부분을 공유하는 비용 구조를 준 것
 
 실행
   python selection_sim.py              # 시드 100개
@@ -60,6 +68,23 @@ PARAMS = dict(
     cpm_dt=0.5, cpm_move=1.0,
     p_occ_err=0.10,          # 길가 센서가 "그 차에서 보이는가"를 잘못 판단할 확률 (매 순간)
     p_route_err=0.10,        # 길가 센서가 차의 진행 방향(직진/좌/우)을 잘못 추정할 확률 (차마다)
+)
+
+# ETSI CPM 생성 규칙 값. 출처를 줄마다 적는다. 기존 방식은 이 값을 쓰지 않는다.
+#   TS  = ETSI TS 103 324 V2.1.1 (2023-06), Collective Perception Service; Release 2
+#   TR  = ETSI TR 103 562 V2.1.1 (2019-12), Analysis of the Collective Perception Service
+#   TVT = Thandavarayan, Sepulcre, Gozalvez, IEEE TVT 69(12), 2020, DOI 10.1109/TVT.2020.3036165
+ETSI_CPM = dict(
+    T_GenCpm=0.1,                 # 생성 주기. TS 표 F.1 T_GenCpmMin=100 ms (노변 장치는 50 ms까지 허용, 이 모의는 0.1초 단위라 100 ms)
+    T_GenCpmMax=1.0,              # TS 표 F.1. Type-A(보행자) 규칙은 T_GenCpmMax/2 = 0.5초 (TS 6.1.2.3 1b, TR 4.3.4.2 2b "500 ms")
+    pos_prio=(0.0, 8.0),          # TS 표 F.2 min/maxPositionChangePriorityThreshold [m]
+    speed_prio=(0.0, 1.0),        # TS 표 F.2 min/maxGroundSpeedChangePriorityThreshold [m/s]
+    orient_prio=(0.0, 8.0),       # TS 표 F.2 min/maxGroundVelocityOrientationChangePriorityThreshold [도]
+    time_prio=(0.1, 1.0),         # TS 표 F.2 min/maxLastInclusionTimePriorityThreshold [s]
+    T_AddSensorInformation=1.0,   # TS 표 F.1 (묶음 비용 민감도에서만 씀)
+    hdr_bytes=121 + 80,           # TR 표 3: ITS PDU 머리+관리+스테이션 컨테이너 121 B, TVT III절: 하위 계층 머리 약 80 B
+    obj_bytes=35,                 # TR 표 3: 객체 하나 35 B
+    sic_bytes=35,                 # TR 표 3: 센서 정보 하나 35 B
 )
 
 HALF = 7.0                   # 도로 반폭 [m]
@@ -134,6 +159,23 @@ def positions(sc, t, p):
     return car, ped
 
 
+def ped_motion(sc, t, p):
+    """시각 t의 보행자 이동 방향(세계 좌표, 도)과 속력. positions()의 되돌아 걷기 규칙과 같다."""
+    P = len(sc["ped_arm"])
+    raw = (sc["ped_x0"] + sc["ped_dir"] * p["ped_v"] * t + HALF) % (4 * HALF)
+    sgn = np.where(raw > 2 * HALF, -sc["ped_dir"], sc["ped_dir"])
+    head = np.zeros(P)
+    for j in range(P):
+        vx, vy = rot(sc["ped_arm"][j]) @ np.array([sgn[j], 0.0])
+        head[j] = math.degrees(math.atan2(vy, vx))
+    return head, np.full(P, p["ped_v"])
+
+
+def ramp(x, lo, hi):
+    """TS 103 324 6.1.3.2 의 우선순위 기여: lo 이하 0, hi 이상 1, 사이는 직선."""
+    return np.clip((x - lo) / (hi - lo), 0.0, 1.0)
+
+
 def pair_info(sc, p):
     """차-보행자 쌍마다 길이 겹치는지, 마감(브레이크를 밟을 시점)이 언제인지."""
     K, P = sc["K"], len(sc["ped_arm"])
@@ -176,6 +218,14 @@ def run_policy(seed, policy, **override):
     rng = sc["rng_tx"]
     seen = sc["rsu_sees"]
     useful = wasted = 0
+    # etsi_cpm, max_age_first 전용 상태. 기존 방식의 난수 흐름에는 닿지 않는다.
+    E = ETSI_CPM
+    known = np.zeros(P, bool)                # 이미 검출한 보행자
+    last_inc = np.full(P, -np.inf)           # CPM에 마지막으로 넣은 시각
+    inc_pos = np.full((P, 2), np.nan); inc_head = np.full(P, np.nan); inc_speed = np.full(P, np.nan)
+    last_sic = -np.inf
+    msgs = []                                # (비용, 보행자 목록): CPM 한 건을 한 패킷으로 보낼 때
+    rng_tb = np.random.default_rng(seed + 90_000)   # max_age_first 동률 순서용
 
     for s in range(steps):
         t = s * p["dt"]
@@ -198,6 +248,54 @@ def run_policy(seed, policy, **override):
             due.sort(key=lambda j: last_bc[j])
             for j in due[: budget // p["c_bc"]]:
                 sends.append((p["c_bc"], None, j)); last_bc[j] = t; last_bc_pos[j] = ped[j]
+        elif policy in ("etsi_cpm", "etsi_cpm_msg"):
+            # 노변 장치가 T_GenCpm(=0.1초)마다 생성 시점을 맞는다 (TS 6.1.2.1).
+            # 1) 포함 대상 고르기, Type-A(보행자) 규칙 (TS 6.1.2.3 1a, 1b)
+            head, speed = ped_motion(sc, t, p)
+            new = seen & ~known                                  # 1a: 직전 생성 시점 뒤에 처음 검출
+            known |= seen
+            since = t - last_inc
+            overdue = seen & (since >= E["T_GenCpmMax"] / 2 - 1e-9)
+            sel = seen.copy() if overdue.any() else new          # 1b: 하나라도 0.5초 넘으면 Type-A 전부
+            idx = np.flatnonzero(sel)
+            # 2) 넣는 순서: 객체 효용함수 내림차순 (TS 6.1.3.2). 인지 품질 항은 모두 같다고 보고 뺐다.
+            never = np.isinf(since[idx])
+            with np.errstate(invalid="ignore"):
+                dpos = np.where(never, np.inf, np.linalg.norm(ped[idx] - inc_pos[idx], axis=1))
+                dspd = np.where(never, np.inf, np.abs(speed[idx] - inc_speed[idx]))
+                dori = np.where(never, np.inf, np.abs((head[idx] - inc_head[idx] + 180.0) % 360.0 - 180.0))
+            util = (ramp(dpos, *E["pos_prio"]) + ramp(dspd, *E["speed_prio"])
+                    + ramp(dori, *E["orient_prio"]) + ramp(since[idx], *E["time_prio"]))
+            order = idx[np.argsort(-util, kind="stable")]
+            # 3) 자원 한도를 넘는 객체는 효용이 낮은 쪽부터 뺀다 (TS 6.1.2.3 끝 문단의 자원 한도 규칙을 따름).
+            #    뺀 객체는 '포함되지 않은' 것이므로 다음 생성 시점에 다시 대상이 된다.
+            if policy == "etsi_cpm":
+                chosen = order[: int(budget // p["c_bc"])]       # 객체 하나 = 방송 한 건 (다른 방송 방식과 같은 비용)
+                for j in chosen:
+                    sends.append((p["c_bc"], None, j))
+            else:
+                need_sic = t - last_sic >= E["T_AddSensorInformation"] - 1e-9
+                one = E["hdr_bytes"] + E["obj_bytes"]            # 객체 하나짜리 CPM = c_bc칸으로 맞춤
+                cost = lambda n: p["c_bc"] * (E["hdr_bytes"] + E["obj_bytes"] * n + E["sic_bytes"] * need_sic) / one
+                n = 0
+                while n < order.size and cost(n + 1) <= budget + 1e-9:
+                    n += 1
+                chosen = order[:n]
+                if (n > 0 or need_sic) and cost(n) <= budget + 1e-9:
+                    msgs.append((cost(n), list(chosen)))
+                    if need_sic:
+                        last_sic = t
+            last_inc[chosen] = t; inc_pos[chosen] = ped[chosen]
+            inc_head[chosen] = head[chosen]; inc_speed[chosen] = speed[chosen]
+        elif policy == "max_age_first":
+            # 길이 겹친다고 추정한 쌍(ASK와 같은 추정값, 같은 valid 조건) 가운데
+            # 차에 있는 정보의 나이가 가장 큰 쌍부터 따로 보낸다. 받은 적 없으면 나이 무한대.
+            remain = t_dl_est - t
+            ci, cj = np.nonzero(seen[None, :] & conf_est & (remain > 0))
+            age = t - last_rx[ci, cj] + p["rsu_lat"]
+            order = np.lexsort((rng_tb.random(ci.size), -age))  # 나이 내림차순, 동률은 무작위
+            for k in order[: int(budget)]:
+                sends.append((1, [ci[k]], cj[k]))
         else:
             remain = t_dl_est - t
             occ_est = occ ^ (rng_e.random((K, P)) < p["p_occ_err"])
@@ -232,6 +330,15 @@ def run_policy(seed, policy, **override):
             last_rx[ok, j] = t
             rel = ok & conflict[:, j] & occ[:, j] & ((t_dl[:, j] - t) > 0)
             useful += int(rel.sum()); wasted += int((ok & ~rel).sum())
+        for cost, js in msgs:                # etsi_cpm_msg: CPM 한 건 = 한 패킷, 받으면 안의 객체를 모두 받음
+            units += cost
+            ok = rng.random(K) < p["p_bc"]
+            for j in js:
+                rx_log[s, ok, j] = True
+                last_rx[ok, j] = t
+                rel = ok & conflict[:, j] & occ[:, j] & ((t_dl[:, j] - t) > 0)
+                useful += int(rel.sum()); wasted += int((ok & ~rel).sum())
+        msgs.clear()
 
     crit = miss = 0
     win = int(round((p["ttl"] - p["rsu_lat"]) / p["dt"]))   # 마감 전 이 칸 수 안에 받았어야 한다
@@ -249,7 +356,13 @@ def run_policy(seed, policy, **override):
     return dict(crit=crit, miss=miss, units_per_s=units / p["T"], useful=useful, wasted=wasted)
 
 
-POLICIES = [("bcast_all", "모두 돌아가며 방송"), ("cpm_like", "표준과 비슷한 규칙"), ("ask", "ASK: 필요한 차에 고르기")]
+# 기존 세 방식의 이름표는 바꾸지 않는다 (예전 CSV와 한 줄씩 대조하기 위해). cpm_like 는 이전 약식 규칙이다.
+POLICIES = [("bcast_all", "모두 돌아가며 방송"), ("cpm_like", "표준과 비슷한 규칙"),
+            ("etsi_cpm", "ETSI CPM 생성 규칙(TS 103 324)"), ("max_age_first", "가장 오래된 정보 먼저(AoI)"),
+            ("ask", "ASK: 필요한 차에 고르기")]
+# 민감도: 그림에는 넣지 않고 CSV에만 남긴다.
+EXTRA = [("etsi_cpm_msg", "ETSI CPM 규칙 + 묶음 전송 비용")]
+LEGEND = {"cpm_like": "약식 규칙(이전 비교안)"}
 
 
 def set_font():
@@ -261,9 +374,10 @@ def set_font():
     plt.rcParams["axes.unicode_minus"] = False
 
 
-def summarize(seeds, **override):
+def summarize(seeds, policies=None, **override):
+    """방식마다 시드별로 따로 모의한다. 방식끼리 난수를 나눠 쓰지 않으므로 방식을 더해도 다른 방식의 값은 같다."""
     out = {}
-    for k, _ in POLICIES:
+    for k in (policies or [k for k, _ in POLICIES]):
         rs = [run_policy(s, k, **override) for s in seeds]
         crit = sum(r["crit"] for r in rs); miss = sum(r["miss"] for r in rs)
         per_seed = [100 * r["miss"] / r["crit"] for r in rs if r["crit"] > 0]
@@ -283,11 +397,13 @@ def main():
     out.mkdir(exist_ok=True)
     set_font()
 
-    res = summarize(range(args.seeds))
+    ALL = POLICIES + EXTRA
+    all_keys = [k for k, _ in ALL]
+    res = summarize(range(args.seeds), all_keys)
     rows = []
     print(f"가정값 기준 · 시드 {args.seeds}개 · 자원 {PARAMS['B']}칸/0.1초 · 방송 비용 {PARAMS['c_bc']}칸")
     print(f"{'방식':<20}{'꼭 받아야 할 쌍':>12}{'놓친 비율':>10}{'쓴 자원[칸/s]':>14}{'받은 것 중 쓸모':>14}")
-    for k, label in POLICIES:
+    for k, label in ALL:
         r = res[k]
         rows.append(dict(policy=k, label=label, n_seeds=args.seeds, B=PARAMS["B"], c_bc=PARAMS["c_bc"],
                          critical_pairs=r["crit"], missed=r["miss"], miss_pct=round(r["miss_pct"], 2),
@@ -295,8 +411,8 @@ def main():
                          useful_share_pct=round(r["useful_share"], 1)))
         print(f"{label:<20}{r['crit']:>12}{r['miss_pct']:>9.1f}%{r['units_per_s']:>14.1f}{r['useful_share']:>13.1f}%")
     # 붐비는 교차로 (차 40대, 보행자 20명)
-    busy = summarize(range(args.seeds), K_per_arm=10, P=20)
-    for k, label in POLICIES:
+    busy = summarize(range(args.seeds), all_keys, K_per_arm=10, P=20)
+    for k, label in ALL:
         r = busy[k]
         rows.append(dict(policy=k + "_busy", label=label + " (붐빔: 차 40대, 보행자 20명)", n_seeds=args.seeds, B=PARAMS["B"],
                          c_bc=PARAMS["c_bc"], critical_pairs=r["crit"], missed=r["miss"], miss_pct=round(r["miss_pct"], 2),
@@ -310,9 +426,10 @@ def main():
     # 노변 센서의 추정 오차에 따른 민감도
     err_rows = []
     for e in (0.0, 0.05, 0.10, 0.20, 0.30):
-        rr = summarize(range(args.sweep_seeds), p_occ_err=e, p_route_err=e)
+        rr = summarize(range(args.sweep_seeds), ["bcast_all", "max_age_first", "ask"], p_occ_err=e, p_route_err=e)
         err_rows.append(dict(est_err=e, ask_miss_pct=round(rr["ask"]["miss_pct"], 2),
-                             bcast_all_miss_pct=round(rr["bcast_all"]["miss_pct"], 2)))
+                             bcast_all_miss_pct=round(rr["bcast_all"]["miss_pct"], 2),
+                             max_age_first_miss_pct=round(rr["max_age_first"]["miss_pct"], 2)))
     print("추정 오차 →", [(r["est_err"], r["ask_miss_pct"]) for r in err_rows])
     with (out / "selection_error_sweep.csv").open("w", newline="", encoding="utf-8-sig") as f:
         w = csv.DictWriter(f, fieldnames=list(err_rows[0]))
@@ -321,8 +438,8 @@ def main():
     sweep = []
     for B in (4, 8, 12, 16, 24):
         for c_bc in (2, 4):
-            rr = summarize(range(args.sweep_seeds), B=B, c_bc=c_bc)
-            for k, label in POLICIES:
+            rr = summarize(range(args.sweep_seeds), all_keys, B=B, c_bc=c_bc)
+            for k, label in ALL:
                 sweep.append(dict(B=B, c_bc=c_bc, policy=k, label=label, miss_pct=round(rr[k]["miss_pct"], 2),
                                   units_per_s=round(rr[k]["units_per_s"], 1)))
         print("자원", B, [(s["c_bc"], s["policy"], s["miss_pct"]) for s in sweep if s["B"] == B])
@@ -330,20 +447,25 @@ def main():
         w = csv.DictWriter(f, fieldnames=list(sweep[0]))
         w.writeheader(); w.writerows(sweep)
 
-    colors = {"bcast_all": "#9aa3ad", "cpm_like": "#6b7f99", "ask": "#14284b"}
-    fig, axes = plt.subplots(1, 2, figsize=(11, 3.9))
+    colors = {"bcast_all": "#9aa3ad", "cpm_like": "#6b7f99", "etsi_cpm": "#c0762c", "max_age_first": "#4f8f5f",
+              "ask": "#14284b"}
+    styles = {"cpm_like": ":", "etsi_cpm": "--", "max_age_first": "-."}
+    fig, axes = plt.subplots(1, 2, figsize=(11, 4.2))
     for ax, c_bc in zip(axes, (4, 2)):
         for k, label in POLICIES:
             xs = [s["B"] for s in sweep if s["policy"] == k and s["c_bc"] == c_bc]
             ys = [s["miss_pct"] for s in sweep if s["policy"] == k and s["c_bc"] == c_bc]
-            ax.plot(xs, ys, marker="o", color=colors[k], label=label, lw=2 if k == "ask" else 1.3)
+            ax.plot(xs, ys, marker="o", ms=4, color=colors[k], ls=styles.get(k, "-"), label=LEGEND.get(k, label),
+                    lw=2 if k == "ask" else 1.3)
+        ax.set_xticks((4, 8, 12, 16, 24))
         ax.set_xlabel("0.1초마다 쓸 수 있는 무선 자원 [칸]")
         ax.set_ylabel("꼭 받아야 할 정보를 놓친 비율 [%]")
         ax.set_title(f"방송 한 건 = {c_bc}칸" + (" (기본 가정)" if c_bc == PARAMS["c_bc"] else " (방송이 싼 경우)"), fontsize=10.5)
         ax.spines[["top", "right"]].set_visible(False)
-    axes[0].legend(frameon=False, fontsize=9)
+    handles, labels = axes[0].get_legend_handles_labels()
+    fig.legend(handles, labels, loc="lower center", ncol=len(labels), frameon=False, fontsize=9)
     fig.suptitle(f"가려진 보행자 정보를 제때 받았는가 (가정값 기준, 시드 {args.sweep_seeds}개)", fontsize=11)
-    fig.tight_layout()
+    fig.tight_layout(rect=(0, 0.07, 1, 1))
     fig.savefig(out / "fig1_selection_sweep.png", dpi=150)
     plt.close(fig)
 

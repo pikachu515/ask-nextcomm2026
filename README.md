@@ -7,7 +7,7 @@
 **2026 차세대통신 X 융합 창업 아이디어 경진대회 · ASK 아이디어 제안서 및 모의실험 코드**
 
 ![proposal](https://img.shields.io/badge/proposal-PDF_10p-1f3a5f)
-![simulations](https://img.shields.io/badge/simulations-6-0f766e)
+![simulations](https://img.shields.io/badge/simulations-6_%2B_sensitivity-0f766e)
 ![python](https://img.shields.io/badge/python-3.10+-3776ab)
 ![sumo](https://img.shields.io/badge/SUMO-1.28-475569)
 
@@ -63,11 +63,24 @@ $$\mathrm{Valid}_{ij} = S_j \wedge C_{ij} \wedge (\Delta_{ij} \le \mathrm{TTL}_j
 | 정전 사전 알림 | 교차로 응답 → + 신호 꺼짐 사전 알림 | 차량 질의 **16% 감소** (원격 관제사 요청 5% 감소), 차로 점유 추가 6.8% 감소 | [blackout](sim/blackout) |
 | 정보 선택 | 전체 순환 방송 → AoI·폐색·TTC 선택 | 필수 보행자 정보 누락 **36.4% → 7.0%**, 사용 자원 1/3 | [selection](sim/selection) |
 | 마감시각 순서 | 도착 순서 → 통신·AI 통합 마감 순서 | 마감 내 응답 **92.5% → 98.3%** | [deadline](sim/deadline) |
-| 교통 영향 (SUMO) | 도착 순서 → 마감 순서 + 사전 회신 | 처리 용량 초과 시 응답 지연에 따른 교통 손실 **77% 감소** (24.8 → 5.7 차량·분, 시드 10개). 마감 순서만 적용하면 오히려 증가 | [sumo_crossing](sim/sumo_crossing) |
+| 교통 영향 (SUMO) | 도착 순서 → 마감 순서 + 사전 회신 → + 단계적 대응 | 처리 용량 초과 시 응답 지연에 따른 교통 손실 **24.8 → 5.7 → 1.15 차량·분** (시드 10개). 마감 순서만 적용하면 오히려 증가(29.3) | [sumo_crossing](sim/sumo_crossing) |
+| 민감도 분석 | 가정값 22개를 하나씩 불리하게 변경 | 22개 조건 모두 효과 방향 유지. 불리한 값 10개를 동시에 적용하면 효과 없음(−0.5%) | [sensitivity](sim/sensitivity) |
 
 <p align="center"><img src="assets/fig10_sim_summary.png" width="95%" alt="모의실험 요약"></p>
 
 각 폴더의 README에 가정 조건, 전체 결과, 불리한 조건이 정리되어 있습니다. 예를 들어 무선 자원이 충분하고 방송 비용이 낮으면 전체 방송이 정보 선택보다 누락이 적으며(1% 대 7%), 처리 용량을 초과하는 부하에서는 마감 순서 정렬만으로 교통 손실이 줄지 않습니다.
+
+## 실통신 PoC
+
+[poc](poc) 폴더는 차량·교차로 서버·중계기를 별도 프로세스로 띄우고 실제 UDP 패킷으로 질의와 응답을 주고받는 개념 검증 시험대입니다. 기존 방식(도착 순서 + 기지국 경로만)과 ASK를 같은 차량 240대, 같은 통신 장애(요청 폭주, 기지국 경로 끊김, 두 경로 모두 끊김)에 동시에 적용합니다.
+
+| 항목 | 기존 방식 | ASK |
+|---|--:|--:|
+| 마감 안 응답 도착률 | 52.1% | 95.4% |
+| 정지선에서 완전히 멈춘 차량 | 58대 | 0대 |
+| 추가 전송 (두 경로 사본) | 0% | +43.1% |
+
+무선 구간은 소프트웨어 링크 에뮬레이터로 흉내낸 것이며 5G·PC5 실장비가 아닙니다. 실행마다 결과가 1~3%p 달라지며, 같은 조건 네 번 실행에서 기존 방식 49~52%, ASK 95~96%였습니다. 실행 방법과 녹화 대본은 [poc/README.md](poc/README.md)에 있습니다.
 
 ## 실행 방법
 
@@ -84,6 +97,8 @@ python sim/blackout/blackout_sim.py
 python sim/selection/selection_sim.py
 python sim/deadline/deadline_sim.py
 python sim/sumo_crossing/crossing_sumo.py
+python sim/sensitivity/sensitivity.py
+python sim/deadline/hand_examples.py
 ```
 
 결과는 각 폴더의 `results`에 저장됩니다. 난수 시드가 고정되어 있어 재실행 시 동일한 결과가 재현됩니다. SUMO 실험은 PyPI의 `eclipse-sumo`(1.28.0)와 `traci`를 사용합니다.
@@ -100,7 +115,9 @@ ask-nextcomm2026/
 │   ├── blackout/                   정전 시 사전 알림
 │   ├── selection/                  AoI·폐색·TTC 기반 정보 선택
 │   ├── deadline/                   통신·AI 마감시각 순서 처리
-│   └── sumo_crossing/              SUMO 교차로 교통 영향
+│   ├── sumo_crossing/              SUMO 교차로 교통 영향
+│   └── sensitivity/                가정값 민감도 분석
+├── poc/                            실통신 PoC (UDP + 링크 에뮬레이터, 시연 화면)
 ├── assets/                         README 그림
 └── requirements.txt
 ```

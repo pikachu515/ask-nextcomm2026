@@ -1,0 +1,615 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ASK 실통신 PoC</title>
+<style>
+:root {
+  --bg: #0a0e13; --panel: #111821; --panel2: #16202b; --line: #233042; --text: #e9eef5; --muted: #93a1b3; --dim: #5d6b7d;
+  --ok: #33c47a; --coarse: #27b4c6; --creep: #e8a83a; --stop: #ef5b5b; --wait: #7f8da3;
+  --pathA: #5d8eff; --pathB: #b78cff; --fifo: #a3afc0; --ask: #33c47a;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; color: var(--text);
+  font-family: "Pretendard", "Malgun Gothic", "Apple SD Gothic Neo", "Noto Sans KR", sans-serif; }
+#stage { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; transform-origin: 0 0; }
+.num { font-variant-numeric: tabular-nums; }
+
+/* 머리 */
+#hdr { position: absolute; left: 16px; top: 12px; width: 1888px; height: 78px; display: flex; gap: 18px; align-items: stretch; }
+#brand { width: 330px; display: flex; flex-direction: column; justify-content: center; }
+#brand .t1 { font-size: 27px; font-weight: 800; letter-spacing: -0.5px; }
+#brand .t1 b { color: var(--ask); }
+#brand .t2 { font-size: 14.5px; color: var(--muted); margin-top: 4px; }
+#tlwrap { flex: 1; display: flex; flex-direction: column; justify-content: center; }
+#tlname { font-size: 13px; color: var(--muted); margin-bottom: 6px; display: flex; justify-content: space-between; }
+#tlbar { position: relative; height: 40px; border-radius: 8px; overflow: hidden; display: flex; background: var(--panel); border: 1px solid var(--line); }
+.seg { position: relative; height: 100%; display: flex; align-items: center; justify-content: center; font-size: 14px; font-weight: 600;
+  color: #dfe7f1; border-right: 1px solid rgba(0,0,0,.45); opacity: .55; white-space: nowrap; overflow: hidden; }
+.seg.cur { opacity: 1; box-shadow: inset 0 0 0 2px rgba(255,255,255,.75); }
+.seg .sn { font-size: 12px; opacity: .8; margin-right: 6px; }
+#playhead { position: absolute; top: -3px; bottom: -3px; width: 3px; background: #fff; box-shadow: 0 0 8px #fff; left: 0; }
+#clock { width: 420px; display: flex; flex-direction: column; justify-content: center; align-items: flex-end; }
+#clock .c1 { font-size: 34px; font-weight: 800; }
+#clock .c1 span { font-size: 18px; color: var(--muted); font-weight: 600; margin-right: 6px; }
+#clock .c2 { font-size: 20px; font-weight: 700; margin-top: 2px; }
+
+/* 경로·조작 */
+#net { position: absolute; left: 16px; top: 100px; width: 1888px; height: 86px; display: flex; gap: 12px; }
+.pcard { width: 470px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; position: relative; }
+.pcard .h { display: flex; align-items: center; gap: 10px; font-size: 17px; font-weight: 700; }
+.pcard .tag { width: 30px; height: 30px; border-radius: 7px; display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 18px; color: #0a0e13; }
+.pcard .sub { font-size: 13px; color: var(--muted); font-weight: 500; }
+.pcard .pill { margin-left: auto; padding: 3px 12px; border-radius: 99px; font-size: 16px; font-weight: 800; }
+.pcard .d { font-size: 15px; color: #c9d3df; margin-top: 8px; }
+.pill.s-ok { background: rgba(51,196,122,.18); color: var(--ok); }
+.pill.s-cg { background: rgba(232,168,58,.2); color: var(--creep); }
+.pill.s-dn { background: rgba(239,91,91,.22); color: var(--stop); animation: blink 1s steps(2) infinite; }
+@keyframes blink { 50% { opacity: .55; } }
+#ctl { flex: 1; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 9px 12px; display: flex; flex-direction: column; gap: 8px; }
+#ctl .row { display: flex; gap: 7px; align-items: center; flex-wrap: nowrap; }
+button { font-family: inherit; font-size: 14px; font-weight: 700; color: var(--text); background: var(--panel2); border: 1px solid #2d3d52;
+  border-radius: 7px; padding: 6px 10px; cursor: pointer; white-space: nowrap; }
+button:hover { border-color: #5d7ba0; }
+button.warn { border-color: rgba(232,168,58,.55); }
+button.bad { border-color: rgba(239,91,91,.6); }
+button.good { border-color: rgba(51,196,122,.6); }
+#ctlmsg { font-size: 13px; color: var(--muted); }
+#ctlmsg b { color: var(--text); }
+.sep { width: 1px; height: 24px; background: var(--line); margin: 0 3px; }
+
+/* 비교 열 */
+.col { position: absolute; top: 196px; width: 938px; height: 818px; display: flex; flex-direction: column; gap: 8px; }
+#col0 { left: 16px; } #col1 { left: 966px; }
+.chead { height: 56px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; display: flex; align-items: center; padding: 0 14px; gap: 12px; }
+.badge { font-size: 19px; font-weight: 800; padding: 5px 13px; border-radius: 8px; }
+.badge.fifo { background: #2a3441; color: #dbe3ee; }
+.badge.ask { background: rgba(51,196,122,.2); color: var(--ask); }
+.ctitle { font-size: 15.5px; color: #cfd8e3; font-weight: 600; }
+.cmon { margin-left: auto; font-size: 13.5px; color: var(--muted); text-align: right; line-height: 1.35; }
+.cmon .pa { color: var(--pathA); font-weight: 700; } .cmon .pb { color: var(--pathB); font-weight: 700; }
+.cmon .bad { color: var(--stop); font-weight: 800; }
+.kpis { height: 92px; display: flex; gap: 8px; }
+.kpi { flex: 1; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 8px 11px; position: relative; overflow: hidden; }
+.kpi.big { flex: 1.65; }
+.kpi .k { font-size: 13.5px; color: var(--muted); font-weight: 600; }
+.kpi .v { font-size: 34px; font-weight: 800; margin-top: 1px; line-height: 1.15; }
+.kpi.big .v { font-size: 40px; }
+.kpi .s { font-size: 12.5px; color: var(--muted); }
+.kpi::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 4px; background: var(--c, transparent); }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; position: relative; overflow: hidden; }
+.ptitle { position: absolute; left: 12px; top: 7px; font-size: 13px; color: var(--muted); font-weight: 600; z-index: 2; }
+.road { height: 150px; }
+.srv { height: 104px; }
+.lower { height: 384px; display: flex; gap: 8px; }
+.dl { flex: 1; }
+.log { width: 300px; }
+.dlhead { position: absolute; left: 0; right: 0; top: 0; height: 28px; display: flex; align-items: center; font-size: 12.5px; color: var(--muted);
+  font-weight: 600; border-bottom: 1px solid var(--line); padding: 0 10px; }
+.rows { position: absolute; left: 0; right: 0; top: 28px; bottom: 0; }
+.r { position: absolute; left: 0; right: 0; height: 29px; display: flex; align-items: center; padding: 0 10px; font-size: 14.5px;
+  transition: transform .35s ease, opacity .5s; border-bottom: 1px solid rgba(35,48,66,.55); }
+.r .id { width: 58px; font-weight: 800; }
+.r .bar { width: 262px; height: 15px; background: #1b2531; border-radius: 4px; position: relative; overflow: hidden; }
+.r .fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 4px; }
+.r .rt { width: 92px; text-align: right; padding-right: 8px; font-weight: 700; }
+.r .md { width: 96px; text-align: center; font-size: 13px; font-weight: 800; padding: 3px 0; border-radius: 6px; }
+.r .pth { flex: 1; font-size: 13px; color: var(--muted); padding-left: 10px; white-space: nowrap; }
+.r .pth .a { color: var(--pathA); font-weight: 800; } .r .pth .b { color: var(--pathB); font-weight: 800; }
+.m-wait { background: rgba(127,141,163,.16); color: #b8c3d2; }
+.m-normal { background: rgba(51,196,122,.2); color: var(--ok); }
+.m-coarse { background: rgba(39,180,198,.2); color: var(--coarse); }
+.m-creep { background: rgba(232,168,58,.2); color: var(--creep); }
+.m-stop { background: rgba(239,91,91,.22); color: var(--stop); }
+.logbody { position: absolute; left: 0; right: 0; top: 28px; bottom: 0; padding: 4px 10px; overflow: hidden; display: flex; flex-direction: column; gap: 5px; }
+.ev { font-size: 13px; line-height: 1.32; border-left: 3px solid var(--dim); padding: 1px 0 1px 7px; color: #d3dbe5; }
+.ev .et { color: var(--dim); font-size: 11.5px; margin-right: 4px; }
+.ev .ev-v { font-weight: 800; margin-right: 3px; }
+.k-push, .k-coarse { border-color: var(--coarse); } .k-pathB { border-color: var(--pathB); } .k-path { border-color: var(--pathA); }
+.k-creep { border-color: var(--creep); } .k-stop, .k-ped { border-color: var(--stop); } .k-resume { border-color: var(--ok); }
+.empty { color: var(--dim); font-size: 13px; padding: 8px 2px; }
+
+/* 덮개 화면 */
+.ov { position: absolute; inset: 0; background: rgba(5,8,12,.72); display: none; align-items: center; justify-content: center; z-index: 50; }
+.ov.on { display: flex; }
+.obox { background: #101721; border: 1px solid #2c3b50; border-radius: 16px; padding: 30px 40px; box-shadow: 0 20px 60px rgba(0,0,0,.6); }
+#cdbox { text-align: center; width: 980px; }
+#cdbox .n { font-size: 96px; font-weight: 900; color: var(--ask); line-height: 1.1; }
+#cdbox .l { font-size: 22px; margin-top: 8px; color: #d6dee8; line-height: 1.6; }
+#sumbox { width: 1640px; max-height: 960px; }
+#sumbox h2 { margin: 0 0 4px; font-size: 30px; }
+#sumbox .meta { color: var(--muted); font-size: 15px; margin-bottom: 18px; }
+.sgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 26px; }
+.bigcmp { display: flex; gap: 16px; margin-bottom: 18px; }
+.bigcmp .bx { flex: 1; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 18px; }
+.bigcmp .bx .k { color: var(--muted); font-size: 15px; font-weight: 600; }
+.bigcmp .bx .v { font-size: 54px; font-weight: 900; }
+.bigcmp .bx .s { color: var(--muted); font-size: 14px; }
+table.st { width: 100%; border-collapse: collapse; font-size: 16px; }
+table.st th, table.st td { padding: 7px 10px; border-bottom: 1px solid var(--line); text-align: right; }
+table.st th:first-child, table.st td:first-child { text-align: left; color: #c9d3df; font-weight: 600; }
+table.st thead th { color: var(--muted); font-size: 14px; }
+.stack { height: 30px; display: flex; border-radius: 6px; overflow: hidden; margin: 6px 0 14px; }
+.stack div { display: flex; align-items: center; justify-content: center; font-size: 14px; font-weight: 800; color: #0a0e13; min-width: 0; overflow: hidden; }
+.phb { margin-bottom: 11px; }
+.phb .pl { font-size: 14.5px; color: #d3dbe5; margin-bottom: 4px; font-weight: 600; }
+.phb .ln { display: flex; align-items: center; gap: 8px; margin: 2px 0; font-size: 13.5px; }
+.phb .ln .nm { width: 70px; color: var(--muted); }
+.phb .ln .tr { flex: 1; height: 16px; background: #1b2531; border-radius: 4px; overflow: hidden; }
+.phb .ln .tr div { height: 100%; border-radius: 4px; }
+.phb .ln .pv { width: 130px; text-align: right; font-weight: 700; }
+.foot { margin-top: 14px; color: var(--muted); font-size: 13.5px; display: flex; justify-content: space-between; align-items: center; }
+#label { position: absolute; right: 16px; bottom: 6px; z-index: 100; font-size: 16px; font-weight: 700; color: #f1f5f9;
+  background: rgba(10,14,19,.86); border: 1px solid #44556b; border-radius: 7px; padding: 5px 12px; }
+#conn { position: absolute; left: 16px; bottom: 8px; font-size: 13px; color: var(--stop); display: none; z-index: 100; }
+#tune { position: absolute; right: 16px; top: 190px; width: 520px; z-index: 60; display: none; }
+#tune.on { display: block; }
+#tune .obox { padding: 16px 20px; }
+#tune h3 { margin: 0 0 8px; font-size: 16px; }
+.sl { display: flex; align-items: center; gap: 10px; font-size: 13.5px; margin: 5px 0; }
+.sl label { width: 150px; color: var(--muted); }
+.sl input { flex: 1; }
+.sl span { width: 70px; text-align: right; font-weight: 700; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="hdr">
+    <div id="brand">
+      <div class="t1"><b>ASK</b> 실통신 PoC</div>
+      <div class="t2">교차로 응답 마감시각 · SafeLink 두 경로 · 단계적 대응</div>
+    </div>
+    <div id="tlwrap">
+      <div id="tlname"><span id="tlnm">시나리오</span><span id="tlinfo"></span></div>
+      <div id="tlbar"><div id="playhead"></div></div>
+    </div>
+    <div id="clock">
+      <div class="c1 num"><span>시나리오</span><b id="clk">--.-</b> 초</div>
+      <div class="c2" id="phlabel">준비 중</div>
+    </div>
+  </div>
+
+  <div id="net">
+    <div class="pcard" id="pcA">
+      <div class="h"><div class="tag" style="background:var(--pathA)">A</div>
+        <div>기지국 경유 경로<div class="sub">셀룰러(5G) 역할 · 평소 이 경로만 사용</div></div>
+        <div class="pill s-ok" id="pillA">정상</div></div>
+      <div class="d num" id="detA"></div>
+    </div>
+    <div class="pcard" id="pcB">
+      <div class="h"><div class="tag" style="background:var(--pathB)">B</div>
+        <div>직접통신 경로<div class="sub">PC5 역할 · 급할 때·A가 나쁠 때 함께 사용</div></div>
+        <div class="pill s-ok" id="pillB">정상</div></div>
+      <div class="d num" id="detB"></div>
+    </div>
+    <div id="ctl">
+      <div class="row">
+        <button class="warn" data-preset="congest_A">기지국 혼잡</button>
+        <button class="bad" data-preset="down_A">기지국 경로 끊김</button>
+        <button class="bad" data-preset="down_B">직접통신 끊김</button>
+        <button class="good" data-preset="normal">모두 정상</button>
+        <div class="sep"></div>
+        <button data-scene="ped">보행자 횡단 5초</button>
+        <button data-scene="unknown">센서 가림 5초</button>
+        <div class="sep"></div>
+        <button id="btnTune">세부 조절</button>
+        <button id="btnRestart">다시 시작</button>
+        <button id="btnSum" style="display:none">결과 보기</button>
+      </div>
+      <div id="ctlmsg">연결 중…</div>
+    </div>
+  </div>
+
+  <div class="col" id="col0"></div>
+  <div class="col" id="col1"></div>
+
+  <div class="ov" id="ovCd"><div class="obox" id="cdbox">
+    <div class="l" id="cdhead">구성 요소 연결 대기 중</div>
+    <div class="n num" id="cdn">…</div>
+    <div class="l" id="cdtext"></div>
+  </div></div>
+  <div class="ov" id="ovSum"><div class="obox" id="sumbox"></div></div>
+  <div id="tune"><div class="obox">
+    <h3>경로 세부 조절 (두 비교 세계에 똑같이 적용)</h3>
+    <div id="tuneRows"></div>
+    <div style="text-align:right;margin-top:8px"><button id="btnTuneClose">닫기</button></div>
+  </div></div>
+  <div id="conn">대시보드 연결이 끊겼습니다. 다시 연결 중…</div>
+  <div id="label">PoC: 실제 UDP 통신 + 소프트웨어 링크 에뮬레이션 (5G·PC5 실장비 아님)</div>
+</div>
+
+<script>
+"use strict";
+const $ = (s, r = document) => r.querySelector(s);
+const MODE_KO = { wait: "대기 중", normal: "정상 통과", coarse: "축약 응답", creep: "서행 통과", stop: "정지선 정지" };
+const MODE_C = { wait: "#7f8da3", normal: "#33c47a", coarse: "#27b4c6", creep: "#e8a83a", stop: "#ef5b5b" };
+const PHASE_C = { normal: "#33465c", congest: "#a8731c", a_down: "#b4542a", both_down: "#a83a3a", recover: "#2a7f59" };
+const ROWS = 12, ROW_H = 29, BAR_MAX_S = 6;
+let S = null, recvT = 0, builtFor = "", sumShownRun = -1, sumClosed = false;
+
+function fit() {
+  const s = Math.min(innerWidth / 1920, innerHeight / 1080);
+  $("#stage").style.transform = `translate(${(innerWidth - 1920 * s) / 2}px, ${(innerHeight - 1080 * s) / 2}px) scale(${s})`;
+}
+addEventListener("resize", fit); fit();
+
+function post(body) {
+  return fetch("/api/control", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+}
+document.querySelectorAll("[data-preset]").forEach(b => b.onclick = () => post({ action: "preset", name: b.dataset.preset }));
+document.querySelectorAll("[data-scene]").forEach(b => b.onclick = () => post({ action: "scene", state: b.dataset.scene, dur: 5 }));
+$("#btnRestart").onclick = () => { sumClosed = false; post({ action: "restart", countdown: 3 }); };
+$("#btnSum").onclick = () => { sumClosed = false; $("#ovSum").classList.add("on"); };
+$("#btnTune").onclick = () => $("#tune").classList.toggle("on");
+$("#btnTuneClose").onclick = () => $("#tune").classList.remove("on");
+
+/* ---------- 세부 조절 ---------- */
+const TUNE = [["delay_ms", "지연 [ms]", 0, 400, 1], ["jitter_ms", "흔들림 ± [ms]", 0, 300, 1], ["loss", "손실 [%]", 0, 60, 1], ["dl_rate", "하향 용량 [건/초]", 1, 60, 1]];
+function buildTune() {
+  let h = "";
+  for (const p of ["A", "B"]) {
+    h += `<div style="margin-top:6px;font-weight:800;color:var(--path${p})">경로 ${p}</div>`;
+    for (const [k, nm, lo, hi, st] of TUNE) {
+      h += `<div class="sl"><label>${nm}</label><input type="range" min="${lo}" max="${hi}" step="${st}" data-p="${p}" data-k="${k}"><span id="tv-${p}-${k}"></span></div>`;
+    }
+  }
+  $("#tuneRows").innerHTML = h;
+  document.querySelectorAll("#tuneRows input").forEach(inp => {
+    inp.onchange = () => {
+      const k = inp.dataset.k; let v = +inp.value; if (k === "loss") v = v / 100;
+      post({ action: "set", path: inp.dataset.p, [k]: v });
+    };
+  });
+}
+buildTune();
+function syncTune() {
+  if (!S || !$("#tune").classList.contains("on")) return;
+  for (const p of ["A", "B"]) for (const [k] of TUNE) {
+    let v = S.link[p][k] ?? 0; if (k === "loss") v = Math.round(v * 100);
+    const inp = $(`#tuneRows input[data-p="${p}"][data-k="${k}"]`);
+    if (document.activeElement !== inp) inp.value = v;
+    $(`#tv-${p}-${k}`).textContent = k === "loss" ? v + "%" : Math.round(v);
+  }
+}
+
+/* ---------- 열 만들기 ---------- */
+function buildCols() {
+  S.order.forEach((w, i) => {
+    const W = S.worlds[w];
+    $("#col" + i).innerHTML = `
+      <div class="chead"><div class="badge ${w}">${W.label}</div><div class="ctitle">${W.title}</div><div class="cmon" id="mon-${w}"></div></div>
+      <div class="kpis">
+        <div class="kpi big" style="--c:var(--ok)"><div class="k">마감 안 응답 도착</div><div class="v num" id="k-ot-${w}">-</div><div class="s num" id="k-ots-${w}"></div></div>
+        <div class="kpi" style="--c:var(--ok)"><div class="k">정상 통과</div><div class="v num" id="k-normal-${w}">0</div><div class="s">AI 전체 응답</div></div>
+        <div class="kpi" style="--c:var(--coarse)"><div class="k">축약 응답</div><div class="v num" id="k-coarse-${w}">0</div><div class="s num" id="k-push-${w}">사전 알림 0</div></div>
+        <div class="kpi" style="--c:var(--creep)"><div class="k">서행 통과</div><div class="v num" id="k-creep-${w}">0</div><div class="s">자기 시야로 판단</div></div>
+        <div class="kpi" style="--c:var(--stop)"><div class="k">정지선 정지</div><div class="v num" id="k-stop-${w}">0</div><div class="s num" id="k-fs-${w}">완전 정지 0</div></div>
+        <div class="kpi" style="--c:var(--pathB)"><div class="k">추가 전송</div><div class="v num" id="k-x-${w}">+0%</div><div class="s num" id="k-xs-${w}">두 경로 사본 0건</div></div>
+      </div>
+      <div class="panel road"><canvas id="road-${w}" width="936" height="148"></canvas></div>
+      <div class="panel srv"><canvas id="srv-${w}" width="936" height="102"></canvas></div>
+      <div class="lower">
+        <div class="panel dl">
+          <div class="dlhead"><span style="width:58px">차량</span><span style="width:262px">마감까지 남은 시간 (막대 끝 = ${BAR_MAX_S}초)</span><span style="width:92px"></span><span style="width:96px;text-align:center">상태</span><span style="padding-left:10px">질의 경로 → 응답 경로</span></div>
+          <div class="rows" id="rows-${w}"></div>
+        </div>
+        <div class="panel log"><div class="dlhead">통신 기록</div><div class="logbody" id="log-${w}"></div></div>
+      </div>`;
+  });
+}
+
+function buildTimeline() {
+  const bar = $("#tlbar");
+  bar.querySelectorAll(".seg").forEach(e => e.remove());
+  const ph = S.timeline.phases, dur = S.duration;
+  ph.forEach((p, i) => {
+    const end = i + 1 < ph.length ? ph[i + 1].t : dur;
+    const d = document.createElement("div");
+    d.className = "seg"; d.id = "seg" + i;
+    d.style.width = (100 * (end - p.t) / dur) + "%";
+    d.style.background = PHASE_C[p.key] || "#33465c";
+    d.innerHTML = `<span class="sn num">${p.t}–${end}s</span>${p.label}`;
+    bar.insertBefore(d, $("#playhead"));
+  });
+  $("#tlnm").textContent = S.timeline.name;
+}
+
+/* ---------- 상태 받기 ---------- */
+let es;
+function connect() {
+  es = new EventSource("/events");
+  es.onmessage = (e) => { S = JSON.parse(e.data); recvT = performance.now(); $("#conn").style.display = "none"; onState(); };
+  es.onerror = () => { $("#conn").style.display = "block"; };
+}
+connect();
+
+const fmt1 = (x) => (x == null ? "-" : x.toFixed(1));
+function linkText(l) {
+  if (l.down) return "<b style='color:var(--stop)'>끊김</b> · 모든 패킷 버림";
+  return `지연 ${Math.round(l.delay_ms)}±${Math.round(l.jitter_ms)} ms · 손실 ${(l.loss * 100).toFixed(1)}% · 하향 용량 ${Math.round(l.dl_rate)}건/초`;
+}
+const PILL = { "정상": "s-ok", "혼잡": "s-cg", "끊김": "s-dn" };
+
+function onState() {
+  const key = S.order.join(",") + "|" + S.timeline.name + "|" + S.duration;
+  if (builtFor !== key) { buildCols(); buildTimeline(); builtFor = key; }
+  // 머리
+  const ph = S.timeline.phases[S.phase];
+  $("#phlabel").textContent = S.status === "waiting" || S.status === "countdown" ? "시작 대기" :
+    (S.status === "done" ? "완료 · 결과 비교" : (ph ? `${S.phase + 1}. ${ph.label}` : ""));
+  $("#phlabel").style.color = ph && S.status !== "done" ? "#fff" : "var(--muted)";
+  S.timeline.phases.forEach((p, i) => { const e = $("#seg" + i); if (e) e.classList.toggle("cur", i === S.phase && S.status !== "done"); });
+  $("#tlinfo").textContent = `시드 ${S.timeline.seed} · 실행 ${S.run || "-"} · ${S.mode === "multi" ? "다중 기기" : "단일 PC"}`;
+  // 경로 카드
+  for (const p of ["A", "B"]) {
+    const st = S.link_state[p];
+    const pill = $("#pill" + p); pill.textContent = st; pill.className = "pill " + PILL[st];
+    $("#det" + p).innerHTML = linkText(S.link[p]);
+  }
+  $("#ctlmsg").innerHTML = S.status === "done" ? "시나리오 완료. <b>다시 시작</b>을 누르면 같은 조건으로 다시 실행합니다." :
+    (S.manual ? "<b>수동 설정 적용 중</b> · 다음 시나리오 구간에서 시간표 값으로 돌아갑니다" :
+      (S.scripted ? "<b>자동 시나리오 진행 중</b> · 버튼을 누르면 즉시 바뀝니다 (두 세계에 똑같이 적용)" : "<b>수동 조작 모드</b>"));
+  $("#btnSum").style.display = S.summary ? "" : "none";
+  syncTune();
+  for (const w of S.order) updateWorld(w);
+  updateOverlays();
+}
+
+function updateWorld(w) {
+  const W = S.worlds[w], f = W.fleet, srv = W.server;
+  // 경로 판단 표시
+  let mon = "";
+  if (f && f.mon) {
+    const a = f.mon.A, b = f.mon.B;
+    const t = (m) => m.bad ? "<span class='bad'>이상</span>" : `${m.rtt == null ? "-" : m.rtt} ms`;
+    mon = `SafeLink 경로 판단<br><span class="pa">A</span> ${t(a)} · 손실 ${a.loss}% &nbsp; <span class="pb">B</span> ${t(b)} · 손실 ${b.loss}%`;
+  } else if (f) {
+    mon = "경로 A로만 질의<br>답이 없으면 0.5초마다 다시 질의";
+  }
+  $("#mon-" + w).innerHTML = mon;
+  const st = f && f.stats;
+  if (st) {
+    const pct = st.judged ? (100 * st.ontime / st.judged) : null;
+    $("#k-ot-" + w).textContent = pct == null ? "-" : pct.toFixed(1) + "%";
+    $("#k-ot-" + w).style.color = pct == null ? "" : (pct >= 95 ? "var(--ok)" : pct >= 80 ? "var(--creep)" : "var(--stop)");
+    $("#k-ots-" + w).textContent = `${st.ontime} / ${st.judged}대 판정 · 대기 ${st.pending}대`;
+    for (const m of ["normal", "coarse", "creep", "stop"]) $(`#k-${m}-${w}`).textContent = (st.modes[m] || 0);
+    $("#k-push-" + w).textContent = `사전 알림으로 ${(st.src && st.src.push) || 0}대`;
+    $("#k-fs-" + w).textContent = `완전 정지 ${st.full_stops}대`;
+    const sc = (srv && srv.counters) || {};
+    const base = (st.sends.q_attempts || 0) + (sc.ans_msgs || 0), extra = (st.sends.q_extra || 0) + (sc.ans_extra || 0);
+    $("#k-x-" + w).textContent = "+" + (base ? (100 * extra / base) : 0).toFixed(1) + "%";
+    $("#k-xs-" + w).textContent = `두 경로 사본 ${extra}건 / 기본 ${base}건`;
+  }
+  drawServer(w);
+  updateRows(w);
+  updateLog(w);
+}
+
+/* ---------- 서버 대기열 ---------- */
+function slackColor(ms) { return ms < 0 ? "#ef5b5b" : ms < 300 ? "#e8a83a" : "#2f9e6a"; }
+function drawServer(w) {
+  const cv = $("#srv-" + w); if (!cv) return;
+  const ctx = cv.getContext("2d"), W = cv.width, H = cv.height;
+  ctx.clearRect(0, 0, W, H);
+  const srv = S.worlds[w].server;
+  ctx.font = "600 13px 'Malgun Gothic', sans-serif"; ctx.fillStyle = "#93a1b3"; ctx.textBaseline = "middle";
+  const order = (srv && srv.policy === "ask") ? "마감 순서 (EDF)" : "도착 순서 (FIFO)";
+  ctx.fillText(`서버 처리 줄 · ${order} · 칸 색 = 예상 여유 (초록 ≥0.3초, 노랑 <0.3초, 빨강 = 마감 넘김)`, 12, 12);
+  if (!srv) return;
+  const rows = [
+    ["AI 처리 대기", srv.aiq, srv.aiq_len, srv.ai_cur],
+    ["하향 A · 기지국", srv.sq.A.items, srv.sq.A.len, null],
+    ["하향 B · 직접통신", srv.sq.B.items, srv.sq.B.len, null],
+  ];
+  rows.forEach(([nm, items, len, cur], r) => {
+    const y = 30 + r * 24;
+    ctx.fillStyle = "#c9d3df"; ctx.font = "600 13.5px 'Malgun Gothic', sans-serif"; ctx.fillText(nm, 12, y + 9);
+    let x = 140;
+    if (r === 0) {
+      ctx.strokeStyle = "#e9eef5"; ctx.lineWidth = 1.5; ctx.strokeRect(x + 0.5, y + 0.5, 40, 18);
+      if (cur) { ctx.fillStyle = slackColor(cur[2]); ctx.fillRect(x + 2, y + 2, 37 * cur[1], 15); ctx.fillStyle = "#fff"; ctx.font = "700 11px sans-serif"; ctx.fillText(cur[0], x + 4, y + 10); }
+      else { ctx.fillStyle = "#5d6b7d"; ctx.font = "600 11px 'Malgun Gothic', sans-serif"; ctx.fillText("쉼", x + 10, y + 10); }
+      x += 50;
+    }
+    const maxN = Math.floor((W - x - 70) / 16);
+    (items || []).slice(0, maxN).forEach((it) => { ctx.fillStyle = slackColor(it[1]); ctx.fillRect(x, y + 1, 13, 17); x += 16; });
+    ctx.fillStyle = len > 0 ? "#e9eef5" : "#5d6b7d"; ctx.font = "800 14px sans-serif"; ctx.textAlign = "right";
+    ctx.fillText(`${len}건`, W - 12, y + 9); ctx.textAlign = "left";
+    if (srv.policy !== "ask" && r === 2 && len === 0) { ctx.fillStyle = "#5d6b7d"; ctx.font = "600 12px 'Malgun Gothic', sans-serif"; ctx.fillText("기존 방식은 B를 쓰지 않음", 145, y + 9); }
+  });
+}
+
+/* ---------- 마감 막대 목록 ---------- */
+const rowEls = {};
+function since(v) {
+  if (v.rt != null && v.ok) return v.age - v.rt;
+  if (v.m !== "wait") return v.age - v.D;
+  return null;
+}
+function updateRows(w) {
+  const f = S.worlds[w].fleet, box = $("#rows-" + w);
+  if (!box) return;
+  const vs = (f && f.vehicles) || [];
+  const waiting = vs.filter(v => v.m === "wait" && !v.ex).sort((a, b) => a.rem - b.rem);
+  const recent = vs.filter(v => v.m !== "wait").map(v => [v, since(v)]).filter(([v, s]) => s != null && s < 2.5)
+    .sort((a, b) => a[1] - b[1]).map(x => x[0]);
+  const show = waiting.slice(0, ROWS);
+  for (const v of recent) { if (show.length >= ROWS) break; show.push(v); }
+  rowEls[w] = rowEls[w] || {};
+  const els = rowEls[w], keep = new Set();
+  show.forEach((v, i) => {
+    keep.add(v.id);
+    let e = els[v.id];
+    if (!e) {
+      e = document.createElement("div"); e.className = "r";
+      e.innerHTML = `<div class="id"></div><div class="bar"><div class="fill"></div></div><div class="rt num"></div><div class="md"></div><div class="pth"></div>`;
+      e.style.transform = `translateY(${ROWS * ROW_H}px)`; e.style.opacity = "0";
+      box.appendChild(e); els[v.id] = e;
+      requestAnimationFrame(() => { e.style.opacity = "1"; });
+    }
+    e._v = v; e.style.transform = `translateY(${i * ROW_H}px)`; e.style.opacity = "1";
+    e.children[0].textContent = v.id;
+    const md = e.children[3];
+    md.textContent = MODE_KO[v.m] + (v.src === "push" && v.m === "coarse" ? "·알림" : "");
+    md.className = "md m-" + v.m;
+    const qp = v.qp.split("+").map(p => `<span class="${p.toLowerCase()}">${p}</span>`).join("·");
+    let ap = v.ap ? `<span class="${v.ap.toLowerCase()}">${v.ap}</span>` : "-";
+    if (v.dd) ap += ` <span style="color:var(--dim)">(${v.dd} 사본 버림)</span>`;
+    e.children[4].innerHTML = `질의 ${qp} → 응답 ${ap}`;
+  });
+  for (const id of Object.keys(els)) {
+    if (!keep.has(id)) {
+      const e = els[id]; delete els[id];
+      e.style.opacity = "0"; setTimeout(() => e.remove(), 500);
+    }
+  }
+}
+function paintBars() {
+  const el = (performance.now() - recvT) / 1000;
+  for (const w of Object.keys(rowEls)) {
+    const age = (S && S.worlds[w] && S.worlds[w].fleet && S.worlds[w].fleet.age) || 0;
+    for (const e of Object.values(rowEls[w])) {
+      const v = e._v; if (!v) continue;
+      const fill = e.children[1].firstChild, rt = e.children[2];
+      let rem, color, txt;
+      if (v.m === "wait") {
+        rem = v.rem - el - age;
+        color = rem < 0.3 ? "#ef5b5b" : rem < 1 ? "#e8a83a" : "#8796ad";
+        txt = rem > 0 ? rem.toFixed(2) + " 초" : "판정 중";
+        rt.style.color = rem < 1 ? color : "#e9eef5";
+      } else if (v.ok) {
+        rem = v.D - v.rt; color = v.m === "normal" ? "#33c47a" : (v.m === "stop" ? "#ef5b5b" : "#27b4c6");
+        txt = "여유 " + rem.toFixed(2); rt.style.color = color;
+      } else {
+        rem = BAR_MAX_S; color = "rgba(239,91,91,.85)"; txt = "마감 초과"; rt.style.color = "#ef5b5b";
+      }
+      fill.style.width = Math.max(0, Math.min(1, rem / BAR_MAX_S)) * 100 + "%";
+      fill.style.background = color;
+      rt.textContent = txt;
+    }
+  }
+}
+
+/* ---------- 통신 기록 ---------- */
+function updateLog(w) {
+  const f = S.worlds[w].fleet, box = $("#log-" + w); if (!box) return;
+  const evs = ((f && f.events) || []).slice(-11).reverse();
+  if (!evs.length) { box.innerHTML = `<div class="empty">특이 사항이 생기면 여기에 표시됩니다.</div>`; return; }
+  box.innerHTML = evs.map(e => `<div class="ev k-${e[2]}"><span class="et num">${e[1].toFixed(1)}s</span>${e[3] ? `<span class="ev-v">${e[3]}</span>` : ""}${e[4]}</div>`).join("");
+}
+
+/* ---------- 도로 그림 ---------- */
+const D_FAR = 150, D_NEAR = -25;
+function drawRoad(w) {
+  const cv = $("#road-" + w); if (!cv || !S) return;
+  const ctx = cv.getContext("2d"), W = cv.width, H = cv.height;
+  ctx.clearRect(0, 0, W, H);
+  const f = S.worlds[w].fleet, x0 = 14, x1 = W - 14, top = 30, lanes = 6, lh = (H - top - 8) / lanes;
+  const px = (d) => x0 + (D_FAR - d) / (D_FAR - D_NEAR) * (x1 - x0);
+  // 교차로 영역
+  ctx.fillStyle = "rgba(255,255,255,.04)"; ctx.fillRect(px(0), top - 4, px(-14) - px(0), H - top);
+  for (let i = 0; i <= lanes; i++) { ctx.strokeStyle = i === 0 || i === lanes ? "#2a3748" : "rgba(42,55,72,.55)"; ctx.setLineDash(i === 0 || i === lanes ? [] : [8, 8]); ctx.beginPath(); ctx.moveTo(x0, top + i * lh); ctx.lineTo(x1, top + i * lh); ctx.stroke(); }
+  ctx.setLineDash([]);
+  ctx.strokeStyle = "#e9eef5"; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(px(0), top - 4); ctx.lineTo(px(0), H - 6); ctx.stroke(); ctx.lineWidth = 1;
+  ctx.font = "600 12px 'Malgun Gothic', sans-serif"; ctx.fillStyle = "#93a1b3"; ctx.textBaseline = "middle";
+  for (const d of [150, 100, 50]) ctx.fillText(d + " m", px(d) - 12, top - 10);
+  ctx.fillStyle = "#e9eef5"; ctx.fillText("정지선", px(0) - 20, top - 12);
+  ctx.fillStyle = "#93a1b3"; ctx.fillText("교차로", px(-7) - 4, top - 12);
+  if (!f || !f.vehicles) return;
+  const el = Math.min(0.25, (performance.now() - recvT) / 1000 + (f.age || 0));
+  let nAct = 0, nWait = 0;
+  for (const v of f.vehicles) {
+    if (v.ex) continue;
+    nAct++; if (v.m === "wait") nWait++;
+    const x = v.x - (v.sp / 3.6) * el;
+    if (x < D_NEAR || x > D_FAR) continue;
+    const cx = px(x), cy = top + (v.ln + 0.5) * lh;
+    let c = MODE_C[v.m];
+    if (v.m === "wait") {
+      const rem = v.rem - el;
+      c = rem < 0.3 ? "#ef5b5b" : rem < 1 ? "#e8a83a" : "#b6c2d3";
+    }
+    ctx.fillStyle = c;
+    ctx.beginPath(); ctx.roundRect(cx - 9, cy - 5.5, 18, 11, 3); ctx.fill();
+    if (v.kin === "stopped") { ctx.strokeStyle = "#fff"; ctx.lineWidth = 1.5; ctx.strokeRect(cx - 10.5, cy - 7, 21, 14); ctx.lineWidth = 1; }
+  }
+  ctx.fillStyle = "#c9d3df"; ctx.font = "600 13px 'Malgun Gothic', sans-serif"; ctx.textAlign = "right";
+  ctx.fillText(`접근 차량 ${nAct}대 · 응답 대기 ${nWait}대`, W - 14, 11); ctx.textAlign = "left";
+  ctx.fillStyle = "#93a1b3"; ctx.fillText("교차로 6개 진입로 (차선별 독립 차량, 앞차 간섭 없음)", 14, 11);
+}
+
+function frame() {
+  if (S) {
+    let t = S.t;
+    if (t != null && S.status !== "done") t += (performance.now() - recvT) / 1000;
+    $("#clk").textContent = t == null ? "--.-" : Math.min(t, S.duration + S.grace).toFixed(1);
+    const ph = $("#playhead");
+    ph.style.left = t == null ? "0" : `calc(${Math.min(1, t / S.duration) * 100}% - 1px)`;
+    for (const w of S.order) drawRoad(w);
+    paintBars();
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+/* ---------- 덮개: 시작 대기·결과 ---------- */
+function updateOverlays() {
+  const cd = $("#ovCd");
+  if (S.status === "waiting" || S.status === "countdown") {
+    cd.classList.add("on");
+    if (S.status === "waiting") {
+      $("#cdhead").textContent = "구성 요소 연결 대기 중";
+      $("#cdn").textContent = "…";
+    } else {
+      $("#cdhead").textContent = "시연 시작까지";
+      $("#cdn").textContent = Math.ceil(S.countdown);
+    }
+    const names = S.order.map(w => S.worlds[w].label);
+    $("#cdtext").innerHTML = `같은 차량, 같은 통신 상황을 두 방식에 동시에 적용합니다.<br>왼쪽: <b>${names[0] || ""}</b> &nbsp;·&nbsp; 오른쪽: <b>${names[1] || ""}</b><br>` +
+      `<span style="color:var(--muted);font-size:18px">시간표: ${S.timeline.phases.map(p => `${p.t}초 ${p.label}`).join(" → ")}</span>`;
+  } else cd.classList.remove("on");
+  if (S.summary && S.summary.run !== sumShownRun) {
+    sumShownRun = S.summary.run; renderSummary(); if (!sumClosed) $("#ovSum").classList.add("on");
+  }
+  if (!S.summary) $("#ovSum").classList.remove("on");
+}
+function renderSummary() {
+  const sm = S.summary, keys = Object.keys(sm.worlds), ws = keys.map(k => sm.worlds[k]);
+  const pct = (x) => x == null ? "-" : x.toFixed(1) + "%";
+  const col = (k) => k === "ask" ? "var(--ask)" : "var(--fifo)";
+  let big = `<div class="bigcmp">` + ws.map((s, i) => `<div class="bx"><div class="k">${s.label} · 마감 안 응답 도착률</div>
+    <div class="v num" style="color:${col(keys[i])}">${pct(s.ontime_pct)}</div><div class="s num">${s.ontime} / ${s.judged}대 · 판정 대기 ${s.pending}대</div></div>`).join("") + `</div>`;
+  const stack = (s) => {
+    const tot = Object.values(s.modes).reduce((a, b) => a + b, 0) || 1;
+    return `<div class="stack">` + ["normal", "coarse", "creep", "stop"].map(m => s.modes[m] ? `<div style="width:${100 * s.modes[m] / tot}%;background:${MODE_C[m]}">${s.modes[m] / tot > 0.06 ? MODE_KO[m] + " " + s.modes[m] : s.modes[m]}</div>` : "").join("") + `</div>`;
+  };
+  let left = big + ws.map(s => `<div style="font-weight:700;font-size:15px">${s.label} · 차량 상태 구성</div>${stack(s)}`).join("");
+  const row = (nm, fn) => `<tr><td>${nm}</td>${ws.map(s => `<td class="num">${fn(s)}</td>`).join("")}</tr>`;
+  left += `<table class="st"><thead><tr><th>항목</th>${ws.map(s => `<th>${s.label}</th>`).join("")}</tr></thead><tbody>
+    ${row("정상 통과 / 축약 응답 / 서행 / 정지", s => `${s.modes.normal} / ${s.modes.coarse} / ${s.modes.creep} / ${s.modes.stop}`)}
+    ${row("축약 응답 중 사전 알림으로 해결", s => (s.src.push || 0) + "대")}
+    ${row("정지선에서 완전히 멈춘 차량", s => s.full_stops + "대")}
+    ${row("차량당 평균 지체", s => s.delay_avg_s.toFixed(2) + "초")}
+    ${row("추가 전송 (두 경로 사본)", s => `+${s.extra_pct.toFixed(1)}% (${s.extra_copies}건)`)}
+    ${row("서버: AI 처리 / 축약 / 사전 알림", s => `${s.server.ai_done} / ${s.server.coarse} / ${s.server.push}`)}
+    ${row("AI 대기열 최대 길이", s => s.max_aiq + "건")}
+  </tbody></table>`;
+  const phases = S.timeline.phases;
+  let right = `<div style="font-weight:800;font-size:17px;margin-bottom:10px">구간별 마감 안 응답 도착률 (차량이 질의한 시각 기준)</div>`;
+  phases.forEach((p, i) => {
+    right += `<div class="phb"><div class="pl">${p.t}초~ ${p.label}</div>` + ws.map((s, j) => {
+      const pp = s.per_phase[i] || {}; const v = pp.ontime_pct;
+      return `<div class="ln"><span class="nm">${s.label}</span><div class="tr"><div style="width:${v || 0}%;background:${col(keys[j])}"></div></div><span class="pv num">${pct(v)} <span style="color:var(--muted);font-weight:500">(${pp.ontime || 0}/${pp.judged || 0})</span></span></div>`;
+    }).join("") + `</div>`;
+  });
+  $("#sumbox").innerHTML = `<h2>결과 비교</h2>
+    <div class="meta">같은 시나리오(${sm.timeline}) · 같은 차량(시드 ${sm.seed}) · 두 방식을 동시에 실행 · 모든 숫자는 이번 실행에서 측정한 값</div>
+    <div class="sgrid"><div>${left}</div><div>${right}</div></div>
+    <div class="foot"><span>결과 파일: ${S.results_dir || "-"}</span><button id="btnSumClose">닫기</button></div>`;
+  $("#btnSumClose").onclick = () => { sumClosed = true; $("#ovSum").classList.remove("on"); };
+}
+</script>
+</body>
+</html>

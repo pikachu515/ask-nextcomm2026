@@ -7,6 +7,8 @@
   - 마감 안에 답이 오면 차는 그대로 지나간다.
   - 늦으면 정지선 앞에 선다. 답이 오면 다시 출발한다.
   - "확인 불가"로 미리 걸러지면 정지선 앞에 서서 스스로 1초 확인하고 출발한다.
+  - 단계적 대응(v2)에서는 늦을 답 대신 교차로 장치의 축약 응답이 온다. 판단이 끝나면(있음/없음)
+    그대로 지나가고, "모름"이면 가시거리 안에서 멈출 수 있는 속도로 서행 통과한다.
 
 묻지 않은 차도 앞차가 서면 뒤에서 함께 선다. 이것을 SUMO로 본다.
 
@@ -49,7 +51,9 @@ PARAMS = dict(
     L=(60.0, 140.0),    # 물을 때 정지선까지 거리 [m]
     own_check=1.0,      # "확인 불가"를 받고 선 차가 스스로 확인하는 시간 [s]
     pool_seeds=20,      # 답 지연을 가져올 마감시각 모의실험의 시드 수
-    loads=(12.0, 13.0), # 마감시각 모의실험의 요청 도착률 [건/s]. AI 서버 이용률 0.96, 1.04
+    loads=(11.25, 12.0, 13.0),  # 마감시각 모의실험의 요청 도착률 [건/s]. AI 서버 이용률 0.90, 0.96, 1.04
+    creep_before=10.0,  # 서행 통과: 정지선 몇 m 앞에서 서행 속도에 도달하는지 [m]
+    creep_after=10.0,   # 서행 통과: 교차로를 지나 몇 m 뒤까지 서행하는지 [m]
 )
 
 POLICIES = [("ideal", "기다림 없음 (기준)")] + [(k, lb) for k, lb, _ in dl.POLICIES]
@@ -111,7 +115,8 @@ def response_pool(p, lam):
             for i, r in enumerate(reqs):
                 if r["D"] > 0.1:
                     t_ans, ref = done[i]
-                    pools[k].append((r["D"], t_ans - r["t"], ref))
+                    code = 2.0 if ref == "coarse" else float(ref)     # 0 답, 1 확인 불가, 2 축약 응답
+                    pools[k].append((r["D"], t_ans - r["t"], code))
     out = {}
     for k, rows in pools.items():
         a = np.array(rows, float)
@@ -133,8 +138,10 @@ def run(seed, policy, pool, p):
                  "--tripinfo-output", str(trip), "--no-step-log", "true", "--no-warnings", "true",
                  "--step-length", "0.1", "--time-to-teleport", "-1"])
     rng = np.random.default_rng(seed + 900)
+    rng_c = np.random.default_rng([seed, 2026])     # 축약 응답 결과용. 다른 방식과 같은 차가 묻도록 따로 쓴다
+    vc = dl.creep_speed(dl.PARAMS)
     ask_L, asked, ctrl, stop_set = {}, set(), {}, set()
-    n_ask = n_stop = 0
+    n_ask = n_stop = n_coarse = n_creep = 0
     max_queue = 0
     lane_len = traci.lane.getLength("NC_0")
     while traci.simulation.getMinExpectedNumber() > 0:
@@ -163,17 +170,43 @@ def run(seed, policy, pool, p):
             a = pool[policy]
             j = min(int(np.searchsorted(a[:, 0], D)), len(a) - 1)
             lo, hi = max(0, j - 20), min(len(a), j + 20)        # 마감이 비슷한 요청 가운데 하나
-            _, resp, ref = a[rng.integers(lo, hi)]
+            _, resp, code = a[rng.integers(lo, hi)]
+            creep = False
+            if code == 2:                                       # 축약 응답
+                n_coarse += 1
+                if rng_c.random() >= dl.PARAMS["p_conc"]:       # "모름" → 서행 통과
+                    creep = True; n_creep += 1
+            ref = code == 1
             on_time = (not ref) and resp <= D
-            if on_time:
+            if on_time and not creep:
+                continue
+            stop_set.add(vid)
+            if on_time and creep:
+                # 마감 전에 "모름"을 받음: 정지선 앞 creep_before m에서 서행 속도가 되도록 감속 시작
+                ctrl[vid] = dict(state="creep_plan")
                 continue
             # 늦거나 거절되면, 마감 지점(지금부터 D초 뒤)에서 브레이크를 밟기 시작한다
-            stop_set.add(vid)
-            ctrl[vid] = dict(brake=now + D, answer=now + resp, refused=bool(ref), state="wait", stopped_at=None)
+            ctrl[vid] = dict(brake=now + D, answer=now + resp, refused=bool(ref), state="wait", stopped_at=None,
+                             creep=creep)
         # 제어: 마감 지점에서 감속 → 정지 유지 → 답이 오면(거절이면 스스로 확인 뒤) 출발
         for vid in list(ctrl):
             c = ctrl[vid]
             try:
+                if c["state"] == "creep_plan":
+                    road = traci.vehicle.getRoadID(vid)
+                    v = traci.vehicle.getSpeed(vid)
+                    dist = lane_len - traci.vehicle.getLanePosition(vid) if road in ("NC", "SC") else 0.0
+                    if dist <= p["creep_before"] + max(0.0, v * v - vc * vc) / (2 * dl.PARAMS["a"]):
+                        traci.vehicle.slowDown(vid, vc, max(0.1, (v - vc) / dl.PARAMS["a"]))
+                        c["state"] = "creeping"
+                    continue
+                if c["state"] == "creeping":
+                    road = traci.vehicle.getRoadID(vid)
+                    if road in ("CS", "CN") and traci.vehicle.getLanePosition(vid) >= p["creep_after"]:
+                        traci.vehicle.setSpeed(vid, -1); ctrl.pop(vid)
+                    elif traci.vehicle.getSpeed(vid) <= vc + 0.05:
+                        traci.vehicle.setSpeed(vid, vc)
+                    continue
                 if c["state"] == "wait":
                     if c["answer"] <= c["brake"] and not c["refused"]:
                         ctrl.pop(vid); stop_set.discard(vid); continue      # 브레이크 전에 답이 옴
@@ -186,12 +219,16 @@ def run(seed, policy, pool, p):
                         traci.vehicle.setSpeed(vid, 0.0)
                         c["state"] = "held"; c["stopped_at"] = now
                     elif not c["refused"] and now >= c["answer"]:
+                        if c.get("creep"):                                       # 감속 중 "모름" → 서행 통과
+                            traci.vehicle.setSpeed(vid, vc); c["state"] = "creeping"; continue
                         traci.vehicle.setSpeed(vid, -1); ctrl.pop(vid); continue   # 서기 전에 답이 옴
                     else:
                         traci.vehicle.setSpeed(vid, max(0.0, traci.vehicle.getSpeed(vid) - dl.PARAMS["a"] * 0.1))
                 if c["state"] == "held":
                     go = now >= (c["stopped_at"] + p["own_check"] if c["refused"] else c["answer"])
                     if go:
+                        if c.get("creep"):                                       # 서 있다가 "모름" → 서행 출발
+                            traci.vehicle.setSpeed(vid, vc); c["state"] = "creeping"; continue
                         traci.vehicle.setSpeed(vid, -1); ctrl.pop(vid)
             except traci.TraCIException:
                 ctrl.pop(vid, None)
@@ -207,7 +244,7 @@ def run(seed, policy, pool, p):
             tl_other.append(loss)
     trip.unlink(missing_ok=True)
     rou.unlink(missing_ok=True)
-    return dict(n=len(tl), n_ask=n_ask, n_stop=n_stop, time_loss=float(np.mean(tl)),
+    return dict(n=len(tl), n_ask=n_ask, n_stop=n_stop, n_coarse=n_coarse, n_creep=n_creep, time_loss=float(np.mean(tl)),
                 time_loss_p95=float(np.percentile(tl, 95)), time_loss_others=float(np.mean(tl_other)),
                 total_loss_veh_min=float(np.sum(tl) / 60.0), max_queue=max_queue)
 
@@ -245,6 +282,8 @@ def main():
             row = dict(ai_util=round(util, 2), policy=k, label=label, n_seeds=args.seeds,
                        vehicles=round(np.mean([x["n"] for x in r]), 1), asked=round(np.mean([x["n_ask"] for x in r]), 1),
                        braked=round(np.mean([x["n_stop"] for x in r]), 1),
+                       coarse=round(np.mean([x["n_coarse"] for x in r]), 1),
+                       creep=round(np.mean([x["n_creep"] for x in r]), 1),
                        time_loss_mean_s=round(np.mean([x["time_loss"] for x in r]), 2),
                        time_loss_p95_s=round(np.mean([x["time_loss_p95"] for x in r]), 2),
                        time_loss_not_asked_s=round(np.mean([x["time_loss_others"] for x in r]), 2),
@@ -257,8 +296,8 @@ def main():
         w = csv.DictWriter(f, fieldnames=list(rows[0]))
         w.writeheader(); w.writerows(rows)
 
-    colors = ["#d0d5db", "#9aa3ad", "#b9c3cf", "#7d8fa6", "#3f6c9b", "#14284b"]
-    fig, axes = plt.subplots(1, len(p["loads"]), figsize=(11, 3.9))
+    colors = ["#d0d5db", "#9aa3ad", "#b9c3cf", "#7d8fa6", "#3f6c9b", "#14284b", "#0f766e"]
+    fig, axes = plt.subplots(1, len(p["loads"]), figsize=(16, 4.2))
     for ax, lam in zip(np.atleast_1d(axes), p["loads"]):
         util = round(lam * dl.PARAMS["ai_mean"], 2)
         sub = [r for r in rows if r["ai_util"] == util and r["policy"] != "ideal"]
@@ -268,7 +307,7 @@ def main():
         for b, v in zip(bars, vals):
             ax.text(b.get_x() + b.get_width() / 2, v * 1.02 + 0.05, f"{v:.1f}", ha="center", fontsize=9.5)
         ax.set_title(f"AI 서버 이용률 {util}: 기다림 없음 대비 늘어난 손실 [차량·분]", fontsize=10)
-        ax.tick_params(axis="x", labelsize=8)
+        ax.tick_params(axis="x", labelsize=7.5)
         ax.spines[["top", "right"]].set_visible(False)
     fig.suptitle(f"SUMO 교차로 10분: 늦은 답으로 감속·정지한 차와 뒤차의 손실 (가정값 기준, 시드 {args.seeds}개 평균)", fontsize=11)
     fig.tight_layout()

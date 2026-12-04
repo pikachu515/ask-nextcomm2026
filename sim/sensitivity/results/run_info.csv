@@ -1,0 +1,5 @@
+﻿section,n_runs,seconds,sec_per_run
+surge_oneway,2070,172.4,0.083
+surge_stress,1890,151.2,0.08
+blackout,1600,140.0,0.087
+total,5560,463.6,0.083

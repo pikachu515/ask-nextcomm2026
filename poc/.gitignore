@@ -1,0 +1,4 @@
+# 실행할 때마다 새로 만들어지는 파일
+results/
+logs/
+__pycache__/
