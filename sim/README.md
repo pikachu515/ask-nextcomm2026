@@ -11,6 +11,7 @@ ASK의 각 기능이 효과를 내는 조건을 검증한 가정값 기반 모�
 | [deadline](deadline/README.md) | 통신·AI 처리 순서의 마감시각 통합 효과 | 2단계 대기열 이산 사건 모델 |
 | [sumo_crossing](sumo_crossing/README.md) | 응답 지연이 후속 차량을 포함한 교통에 미치는 영향 | SUMO 1.28 + TraCI 차량 제어 |
 | [sensitivity](sensitivity/README.md) | 가정값이 바뀌어도 효과 방향이 유지되는지 | surge·blackout 가정값을 하나씩, 또 동시에 불리하게 변경 |
+| [ns3_latency](ns3_latency/README.md) | 기지국 혼잡 시 질의·응답 지연 (5G 가정값 대체) | ns-3.49 + 5G-LENA v5.3 단일 셀 시뮬레이션 |
 
 ## 실행 방법
 

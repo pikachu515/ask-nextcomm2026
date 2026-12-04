@@ -1,0 +1,66 @@
+{
+  "versions": {
+    "ns3": "ns-3.49",
+    "nr": "5G-LENA v5.3"
+  },
+  "cell_capacity_ul_mbps": 44.63,
+  "cell_capacity_dl_mbps": 263.32,
+  "deadline": {
+    "L0": {
+      "ul_mbps": 8.314,
+      "air": 0.0051,
+      "dl": 0.0016
+    },
+    "L50": {
+      "ul_mbps": 0.895,
+      "air": 0.0083,
+      "dl": 0.0019
+    },
+    "L80": {
+      "ul_mbps": 0.776,
+      "air": 0.0095,
+      "dl": 0.0019
+    },
+    "L95": {
+      "ul_mbps": 0.756,
+      "air": 0.0097,
+      "dl": 0.002
+    },
+    "CROWD": {
+      "ul_mbps": 0.251,
+      "air": 0.0176,
+      "dl": 0.0017
+    },
+    "CROWD+QoS": {
+      "unusable": "5G-LENA TDMA QoS 스케줄러가 빈 셀(L0+QoSsched)에서도 작은 패킷의 약 73%를 전달하지 못해 우선순위 효과를 판단할 수 없음 (README 참고)"
+    }
+  },
+  "poc_A": {
+    "L50": {
+      "delay_ms": 1.9,
+      "jitter_ms": 26.6,
+      "loss": 0.0137
+    },
+    "L95": {
+      "delay_ms": 2.0,
+      "jitter_ms": 106.5,
+      "loss": 0.0143
+    },
+    "CROWD": {
+      "delay_ms": 1.7,
+      "jitter_ms": 0.6,
+      "loss": 0.0132
+    },
+    "CROWD+QoS": {
+      "unusable": "5G-LENA TDMA QoS 스케줄러가 빈 셀(L0+QoSsched)에서도 작은 패킷의 약 73%를 전달하지 못해 우선순위 효과를 판단할 수 없음 (README 참고)"
+    }
+  },
+  "crowd_ul_request_factor": null,
+  "notes": {
+    "ul_mbps": "질의별 실효 속도 중앙값의 시드 평균",
+    "air": "작은 패킷 업링크 지연 중앙값의 시드 평균 [s]",
+    "dl": "300바이트 답 단방향 지연 중앙값의 시드 평균 [s]",
+    "jitter_ms": "(p95 - p5)/2 로 근사",
+    "dl_rate": "이번 측정으로 정하지 않음 (README 참고)"
+  }
+}

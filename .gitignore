@@ -22,3 +22,7 @@ desktop.ini
 
 # SUMO 실행 시 만들어지는 도로망·경로 파일
 sim/sumo_crossing/net/
+
+# ns-3 시드별 원자료와 추적 파일 (다시 만들 수 있고 용량이 큼)
+sim/ns3_latency/runs/
+*.pcap
