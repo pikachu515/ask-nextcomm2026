@@ -1,0 +1,5 @@
+﻿condition,condition_ko,size,lam,policy,label,n_seeds,extra_loss_veh_min,extra_loss_ci95,braked
+L95,행사 혼잡,10KB,13.0,fifo,온 순서대로,10,3.43,0.93,30.9
+L95,행사 혼잡,10KB,13.0,edge_fallback,AI 마감 순서 + 단계적 대응 (엣지만),10,1.26,0.56,22.3
+CROWD,인파 밀집,10KB,13.0,fifo,온 순서대로,10,3.04,0.74,25.8
+CROWD,인파 밀집,10KB,13.0,edge_fallback,AI 마감 순서 + 단계적 대응 (엣지만),10,0.79,0.43,14.7
