@@ -11,6 +11,13 @@
 //     4) 답(300바이트) 다운링크 단방향 지연과 손실 (UDP)
 //
 // 출력: <outDir>/<tag>_upl.csv, _probe.csv, _dl.csv, _meta.csv
+//
+// 엣지 전송 허가 실험 (--netMode, 기본 legacy = 위 동작 그대로)
+//   요청은 --reqFile(gen_requests.py)에서 읽는다. 모든 방식이 같은 요청을 받는다.
+//   immediate  질의 즉시 업로드. AI 줄은 돌리지 않고 업로드 끝 시각만 기록 (AI 줄은 Python에서 계산)
+//   notify     사전 알림(UDP 200B) → 엣지가 축약 판단 후 바로 허가(UDP 100B) → 업로드 → AI 줄(마감 순) → 답
+//   grant_kN   notify와 같지만 마감이 이른 요청부터 허가하고, 동시에 업로드하는 요청을 N개로 제한
+//   추가 출력: <tag>_grant.csv (요청마다 시각 기록과 결과)
 
 #include "ns3/antenna-module.h"
 #include "ns3/applications-module.h"
@@ -23,6 +30,8 @@
 #include <deque>
 #include <fstream>
 #include <map>
+#include <set>
+#include <sstream>
 #include <vector>
 
 using namespace ns3;
@@ -37,6 +46,9 @@ const uint16_t kProbePort = 5001;  // 작은 패킷 업링크 (UDP)
 const uint16_t kBgUlPort = 5002;   // 배경 업링크 (UDP)
 const uint16_t kAnswerPort = 6000; // 답 다운링크 (UDP, 단말 쪽 포트)
 const uint16_t kBgDlPort = 6001;   // 배경 다운링크 (UDP)
+const uint16_t kNotifyPort = 5003; // 사전 알림 (UDP, 원격 서버 쪽 포트)
+const uint16_t kGrantPort = 6002;  // 전송 허가 (UDP, 단말 쪽 포트)
+const uint16_t kReplyPort = 6003;  // 엣지가 보낸 답·축약 응답 (UDP, 단말 쪽 포트)
 
 double g_warmup = 2.0;
 double g_simTime = 32.0;
@@ -49,6 +61,7 @@ struct Upload
     double tStart;
     uint64_t endOffset; // 이 연결에서 누적 바이트가 이 값에 닿으면 업로드 완료
     double tEnd = -1.0;
+    int32_t req = -1; // 전송 허가 실험의 요청 번호 (legacy 는 -1)
 };
 
 std::vector<Upload> g_uploads;
@@ -284,6 +297,23 @@ class PhotoUploader : public Application
         m_uni = uniRv;
     }
 
+    // 전송 허가 실험: 스스로 질의를 만들지 않고 Write() 로만 보낸다
+    void SetManual(bool manual)
+    {
+        m_manual = manual;
+    }
+
+    // 요청 req 의 질의(bytes)를 지금 쓴다. 기록은 측정 창과 관계없이 모두 남긴다 (워밍업은 Python에서 뺌)
+    void Write(uint32_t bytes, int32_t req)
+    {
+        double now = Simulator::Now().GetSeconds();
+        m_written += bytes;
+        g_pendingByUe[m_ue].push_back(g_uploads.size());
+        g_uploads.push_back({m_ue, bytes, now, m_written, -1.0, req});
+        m_toSend += bytes;
+        OnSendSpace(m_socket, m_socket->GetTxAvailable());
+    }
+
   private:
     void StartApplication() override
     {
@@ -291,7 +321,10 @@ class PhotoUploader : public Application
         m_socket->Bind();
         m_socket->Connect(m_peer);
         m_socket->SetSendCallback(MakeCallback(&PhotoUploader::OnSendSpace, this));
-        m_ev = Simulator::Schedule(Seconds(m_exp->GetValue() * m_meanGap), &PhotoUploader::NewQuery, this);
+        if (!m_manual)
+        {
+            m_ev = Simulator::Schedule(Seconds(m_exp->GetValue() * m_meanGap), &PhotoUploader::NewQuery, this);
+        }
     }
 
     void StopApplication() override
@@ -344,11 +377,320 @@ class PhotoUploader : public Application
     double m_meanGap = 1.0;
     uint64_t m_written = 0;
     uint64_t m_toSend = 0;
+    bool m_manual = false;
     std::vector<uint64_t> m_untracked;
     Ptr<RandomVariableStream> m_exp;
     Ptr<UniformRandomVariable> m_uni;
     EventId m_ev;
 };
+
+// ---------- 엣지 전송 허가 실험 ----------
+struct Req
+{
+    uint32_t ue;
+    uint32_t bytes;
+    double t;   // 요청 시각
+    double v;   // 속도 [m/s]
+    double D;   // 마감까지 남은 시간 [s]
+    double sAi; // AI 처리 시간 [s]
+    double dl;  // 마감 시각 = t + D
+    double tNotifyRx = -1, tDecide = -1, tGrantTx = -1, tGrantRx = -1, tUplStart = -1, tUplEnd = -1;
+    double tSlotFree = -1, tAiStart = -1, tAiEnd = -1, tReplyTx = -1, tReplyRx = -1;
+    int kind = 0;           // 0 아직 없음, 1 답, 2 축약 응답
+    std::string where = ""; // 축약 판단을 한 곳: pregrant | aihead
+    bool uploading = false; // 엣지가 업로드 중으로 세는 요청 (허가 ~ 업로드 끝 또는 슬롯 반납)
+};
+
+std::string g_netMode = "legacy"; // legacy | immediate | notify | grant_k4 | grant_k2
+uint32_t g_grantK = 0;             // 동시 업로드 상한 (0 = 제한 없음)
+std::vector<Req> g_reqs;
+std::vector<Ptr<PhotoUploader>> g_uploaders;
+Ptr<Socket> g_edgeTx;                 // 원격 서버(엣지)에서 단말로 보내는 UDP 소켓
+std::vector<Ipv4Address> g_askAddr;   // 차량 단말 주소
+std::vector<Ptr<Socket>> g_notifySock; // 차량 단말의 사전 알림 송신 소켓
+
+// 엣지의 예측 값
+double g_aiMean = 0.080;    // AI 평균 처리 시간 [s]
+double g_decel = 2.0;       // 감속도 [m/s^2] (v/a: 완전히 서기까지 걸리는 시간)
+double g_coarseLat = 0.020; // 교차로 장치 조회 시간 [s]. 그 뒤 실제 다운링크로 보냄
+double g_estUl = 0.1;       // 예상 업로드 시간 [s] (허가 송신 ~ 업로드 끝), EWMA
+double g_estDl = 0.002;     // 예상 답 다운링크 시간 [s]
+double g_ewmaAlpha = 0.2;
+
+struct ByDeadline
+{
+    bool operator()(uint32_t a, uint32_t b) const
+    {
+        if (g_reqs[a].dl != g_reqs[b].dl)
+        {
+            return g_reqs[a].dl < g_reqs[b].dl;
+        }
+        return a < b;
+    }
+};
+
+std::set<uint32_t, ByDeadline> g_wait; // 사전 알림을 받고 허가를 기다리는 요청 (마감 순)
+std::set<uint32_t, ByDeadline> g_aiQ;  // AI 줄 (마감 순)
+std::set<uint32_t> g_upl;              // 업로드 중으로 세는 요청
+int64_t g_aiBusy = -1;                 // AI 처리 중인 요청 (-1: 없음)
+
+void TryGrant();
+void StartAi();
+
+void
+EdgeSend(uint32_t id, uint16_t port, uint32_t size)
+{
+    SeqTsHeader h;
+    h.SetSeq(id);
+    Ptr<Packet> p = Create<Packet>(size > h.GetSerializedSize() ? size - h.GetSerializedSize() : 0);
+    p->AddHeader(h);
+    g_edgeTx->SendTo(p, 0, InetSocketAddress(g_askAddr[g_reqs[id].ue], port));
+}
+
+void
+SendReply(uint32_t id, int kind)
+{
+    g_reqs[id].tReplyTx = Simulator::Now().GetSeconds();
+    EdgeSend(id, kReplyPort, kind == 1 ? 300 : 100);
+}
+
+// 축약 응답: 교차로 장치 조회(g_coarseLat) 뒤 다운링크로 보낸다
+void
+Coarse(uint32_t id, const char* where)
+{
+    g_reqs[id].kind = 2;
+    g_reqs[id].where = where;
+    Simulator::Schedule(Seconds(g_coarseLat), &SendReply, id, 2);
+}
+
+// 예상 AI 대기: AI 줄과 업로드 중인 요청 가운데 마감이 같거나 이른 요청 수 × AI 평균 처리 시간.
+// 처리 중인 요청은 끼어들 수 없으므로 마감과 관계없이 센다 (deadline_sim 과 같음)
+double
+EstAiWait(uint32_t id)
+{
+    double d = g_reqs[id].dl;
+    uint32_t n = (g_aiBusy >= 0) ? 1 : 0;
+    for (uint32_t j : g_aiQ)
+    {
+        if (g_reqs[j].dl > d)
+        {
+            break; // 마감 순으로 정렬됨
+        }
+        ++n;
+    }
+    for (uint32_t j : g_upl)
+    {
+        if (j != id && g_reqs[j].dl <= d)
+        {
+            ++n;
+        }
+    }
+    return n * g_aiMean;
+}
+
+// 지금 시작해도 차가 다 서기 전에 답이 못 가면 true (deadline_sim.run 의 fallback 조건)
+bool
+Hopeless(uint32_t id, double rest)
+{
+    const Req& r = g_reqs[id];
+    return Simulator::Now().GetSeconds() + rest > r.dl + r.v / g_decel;
+}
+
+void
+SlotTimeout(uint32_t id)
+{
+    // 허가한 업로드가 마감 + v/a 까지 끝나지 않으면 슬롯을 돌려받는다 (허가 손실·긴 꼬리로 막히지 않게).
+    // 업로드 자체는 멈추지 않는다
+    if (g_upl.erase(id))
+    {
+        g_reqs[id].uploading = false;
+        g_reqs[id].tSlotFree = Simulator::Now().GetSeconds();
+        TryGrant();
+    }
+}
+
+void
+TryGrant()
+{
+    double now = Simulator::Now().GetSeconds();
+    while (!g_wait.empty() && (g_grantK == 0 || g_upl.size() < g_grantK))
+    {
+        uint32_t id = *g_wait.begin();
+        g_wait.erase(g_wait.begin());
+        Req& r = g_reqs[id];
+        r.tDecide = now;
+        if (Hopeless(id, g_estUl + EstAiWait(id) + g_aiMean + g_estDl))
+        {
+            Coarse(id, "pregrant");
+            continue;
+        }
+        r.tGrantTx = now;
+        r.uploading = true;
+        g_upl.insert(id);
+        EdgeSend(id, kGrantPort, 100);
+        double tOut = r.dl + r.v / g_decel;
+        Simulator::Schedule(Seconds(std::max(0.0, tOut - now)), &SlotTimeout, id);
+    }
+}
+
+void
+AiDone(uint32_t id)
+{
+    g_reqs[id].tAiEnd = Simulator::Now().GetSeconds();
+    g_reqs[id].kind = 1;
+    SendReply(id, 1);
+    g_aiBusy = -1;
+    StartAi();
+    TryGrant();
+}
+
+void
+StartAi()
+{
+    while (g_aiBusy < 0 && !g_aiQ.empty())
+    {
+        uint32_t id = *g_aiQ.begin();
+        g_aiQ.erase(g_aiQ.begin());
+        if (Hopeless(id, g_aiMean + g_estDl))
+        {
+            Coarse(id, "aihead");
+            continue;
+        }
+        g_aiBusy = id;
+        g_reqs[id].tAiStart = Simulator::Now().GetSeconds();
+        Simulator::Schedule(Seconds(g_reqs[id].sAi), &AiDone, id);
+    }
+}
+
+void
+OnUploadDone(int32_t id, double now)
+{
+    Req& r = g_reqs[id];
+    r.tUplEnd = now;
+    if (g_netMode == "immediate")
+    {
+        return; // AI 줄은 Python에서 계산
+    }
+    if (g_upl.erase(id))
+    {
+        r.uploading = false;
+        g_estUl = (1 - g_ewmaAlpha) * g_estUl + g_ewmaAlpha * (now - r.tGrantTx);
+    }
+    g_aiQ.insert(id);
+    StartAi();
+    TryGrant();
+}
+
+// 엣지: 사전 알림 수신
+void
+NotifyRecv(Ptr<Socket> s)
+{
+    Ptr<Packet> p;
+    double now = Simulator::Now().GetSeconds();
+    while ((p = s->Recv()))
+    {
+        SeqTsHeader h;
+        p->RemoveHeader(h);
+        uint32_t id = h.GetSeq();
+        if (id < g_reqs.size() && g_reqs[id].tNotifyRx < 0)
+        {
+            g_reqs[id].tNotifyRx = now;
+            g_wait.insert(id);
+        }
+    }
+    TryGrant();
+}
+
+// 차량 단말: 허가 수신 → 업로드 시작
+void
+GrantRecv(Ptr<Socket> s)
+{
+    Ptr<Packet> p;
+    double now = Simulator::Now().GetSeconds();
+    while ((p = s->Recv()))
+    {
+        SeqTsHeader h;
+        p->RemoveHeader(h);
+        uint32_t id = h.GetSeq();
+        if (id < g_reqs.size() && g_reqs[id].tGrantRx < 0)
+        {
+            Req& r = g_reqs[id];
+            r.tGrantRx = now;
+            r.tUplStart = now;
+            g_uploaders[r.ue]->Write(r.bytes, id);
+        }
+    }
+}
+
+// 차량 단말: 답·축약 응답 수신
+void
+ReplyRecv(Ptr<Socket> s)
+{
+    Ptr<Packet> p;
+    double now = Simulator::Now().GetSeconds();
+    while ((p = s->Recv()))
+    {
+        SeqTsHeader h;
+        p->RemoveHeader(h);
+        uint32_t id = h.GetSeq();
+        if (id < g_reqs.size() && g_reqs[id].tReplyRx < 0)
+        {
+            g_reqs[id].tReplyRx = now;
+        }
+    }
+}
+
+// 요청 시각: immediate 는 바로 업로드, 나머지는 사전 알림
+void
+RequestAt(uint32_t id)
+{
+    Req& r = g_reqs[id];
+    if (g_netMode == "immediate")
+    {
+        r.tUplStart = Simulator::Now().GetSeconds();
+        g_uploaders[r.ue]->Write(r.bytes, id);
+        return;
+    }
+    SeqTsHeader h;
+    h.SetSeq(id);
+    Ptr<Packet> p = Create<Packet>(200 - h.GetSerializedSize());
+    p->AddHeader(h);
+    g_notifySock[r.ue]->Send(p);
+}
+
+std::vector<Req>
+ReadReqs(const std::string& path)
+{
+    std::vector<Req> out;
+    std::ifstream f(path);
+    NS_ABORT_MSG_IF(!f.is_open(), "reqFile 을 열 수 없습니다: " << path);
+    std::string line;
+    std::getline(f, line); // t,ue,bytes,v,D,s_ai
+    while (std::getline(f, line))
+    {
+        if (line.empty())
+        {
+            continue;
+        }
+        std::stringstream ss(line);
+        std::string tok;
+        std::vector<std::string> c;
+        while (std::getline(ss, tok, ','))
+        {
+            c.push_back(tok);
+        }
+        Req r;
+        r.t = std::stod(c[0]);
+        r.ue = std::stoul(c[1]);
+        r.bytes = std::stoul(c[2]);
+        r.v = std::stod(c[3]);
+        r.D = std::stod(c[4]);
+        r.sAi = std::stod(c[5]);
+        r.dl = r.t + r.D;
+        out.push_back(r);
+    }
+    return out;
+}
 
 // ---------- 원격 서버 쪽 수신 ----------
 std::map<Ptr<Socket>, std::pair<uint32_t, uint64_t>> g_conn; // 소켓 → (ue, 누적 바이트)
@@ -367,7 +709,12 @@ UploadRecv(Ptr<Socket> s)
     while (!dq.empty() && g_uploads[dq.front()].endOffset <= st.second)
     {
         g_uploads[dq.front()].tEnd = now;
+        int32_t req = g_uploads[dq.front()].req;
         dq.pop_front();
+        if (req >= 0)
+        {
+            OnUploadDone(req, now);
+        }
     }
 }
 
@@ -491,6 +838,7 @@ main(int argc, char* argv[])
     std::string sizesKb = "100,200,300";
     double rMin = 50.0, rMax = 300.0;
     int dedicated = -1; // -1: qos 를 따름. 0/1: 전용 흐름만 따로 켜고 끔 (진단용)
+    std::string reqFile = "";
     bool tdma = true; // OFDMA는 포화 시 처리량이 무너지는 현상이 있어 TDMA를 쓴다 (README "바꾼 설정")
 
     CommandLine cmd(__FILE__);
@@ -521,6 +869,13 @@ main(int argc, char* argv[])
     cmd.AddValue("tdma", "TDMA 스케줄러 사용 (false 면 OFDMA)", tdma);
     cmd.AddValue("rMin", "단말 최소 거리 [m]", rMin);
     cmd.AddValue("rMax", "단말 최대 거리 [m]", rMax);
+    cmd.AddValue("netMode", "legacy | immediate | notify | grant_k4 | grant_k2 (전송 허가 실험)", g_netMode);
+    cmd.AddValue("reqFile", "요청 목록 CSV (gen_requests.py), legacy 가 아닐 때", reqFile);
+    cmd.AddValue("estUl0", "엣지의 예상 업로드 시간 처음 값 [s]", g_estUl);
+    cmd.AddValue("estDl", "엣지의 예상 답 다운링크 시간 [s]", g_estDl);
+    cmd.AddValue("aiMean", "AI 평균 처리 시간 [s]", g_aiMean);
+    cmd.AddValue("decel", "감속도 [m/s^2]", g_decel);
+    cmd.AddValue("coarseLat", "축약 응답 조회 시간 [s]", g_coarseLat);
     cmd.Parse(argc, argv);
 
     g_sizes.clear();
@@ -530,6 +885,18 @@ main(int argc, char* argv[])
         while (std::getline(ss, tok, ','))
         {
             g_sizes.push_back(static_cast<uint32_t>(std::stod(tok) * 1000));
+        }
+    }
+    const bool grantExp = (g_netMode != "legacy");
+    if (grantExp)
+    {
+        NS_ABORT_MSG_IF(g_netMode != "immediate" && g_netMode != "notify" && g_netMode.rfind("grant_k", 0) != 0,
+                        "알 수 없는 netMode: " << g_netMode);
+        NS_ABORT_MSG_IF(reqFile.empty(), "netMode=" << g_netMode << " 에는 --reqFile 이 필요합니다");
+        g_reqs = ReadReqs(reqFile);
+        if (g_netMode.rfind("grant_k", 0) == 0)
+        {
+            g_grantK = std::stoul(g_netMode.substr(7));
         }
     }
     RngSeedManager::SetSeed(20261218);
@@ -704,6 +1071,11 @@ main(int argc, char* argv[])
         up->Setup(InetSocketAddress(remoteAddr, kUploadPort), i, numAskUe / lam, e, u);
         askUes.Get(i)->AddApplication(up);
         up->SetStartTime(Seconds(tAppStart));
+        if (grantExp)
+        {
+            up->SetManual(true);
+            g_uploaders.push_back(up);
+        }
 
         MakeUdpSink(askUes.Get(i), kAnswerPort);
         Ptr<UdpSender> ans = CreateObject<UdpSender>();
@@ -765,6 +1137,37 @@ main(int argc, char* argv[])
         }
     }
 
+    // 전송 허가 실험: 엣지 소켓, 단말 소켓, 요청 일정
+    if (grantExp)
+    {
+        g_edgeTx = Socket::CreateSocket(remoteHost, UdpSocketFactory::GetTypeId());
+        g_edgeTx->Bind();
+        Ptr<Socket> ns = Socket::CreateSocket(remoteHost, UdpSocketFactory::GetTypeId());
+        ns->Bind(InetSocketAddress(Ipv4Address::GetAny(), kNotifyPort));
+        ns->SetRecvCallback(MakeCallback(&NotifyRecv));
+        for (uint32_t i = 0; i < askUes.GetN(); ++i)
+        {
+            g_askAddr.push_back(askIf.GetAddress(i));
+            Ptr<Socket> g = Socket::CreateSocket(askUes.Get(i), UdpSocketFactory::GetTypeId());
+            g->Bind(InetSocketAddress(Ipv4Address::GetAny(), kGrantPort));
+            g->SetRecvCallback(MakeCallback(&GrantRecv));
+            Ptr<Socket> rp = Socket::CreateSocket(askUes.Get(i), UdpSocketFactory::GetTypeId());
+            rp->Bind(InetSocketAddress(Ipv4Address::GetAny(), kReplyPort));
+            rp->SetRecvCallback(MakeCallback(&ReplyRecv));
+            Ptr<Socket> tx = Socket::CreateSocket(askUes.Get(i), UdpSocketFactory::GetTypeId());
+            tx->Bind();
+            tx->Connect(InetSocketAddress(remoteAddr, kNotifyPort));
+            g_notifySock.push_back(tx);
+        }
+        // 앱이 시작(0.5초, TCP 연결)한 뒤에 쓰도록 그 전 요청은 시작 직후로 미룬다. 모두 워밍업 구간이라 집계에서 빠진다
+        for (uint32_t id = 0; id < g_reqs.size(); ++id)
+        {
+            NS_ABORT_MSG_IF(g_reqs[id].ue >= askUes.GetN(), "요청의 단말 번호가 범위를 넘습니다");
+            double at = std::max(g_reqs[id].t, tAppStart + 0.01);
+            Simulator::Schedule(Seconds(at), &RequestAt, id);
+        }
+    }
+
     // 측정 창이 끝나면 새 트래픽은 멈추고 drain 동안 남은 패킷을 받는다
     for (uint32_t i = 0; i < remoteHost->GetNApplications(); ++i)
     {
@@ -793,6 +1196,12 @@ main(int argc, char* argv[])
          << (tdma ? "Tdma" : "Ofdma") << (qos ? "Qos" : "PF") << "\ndedicated_flow,"
          << (dedicated == 1 || (dedicated < 0 && qos)) << "\nbg_ul_rx_mbps," << g_bgUlRxBytes * 8.0 / win / 1e6 << "\nbg_dl_rx_mbps,"
          << g_bgDlRxBytes * 8.0 / win / 1e6 << "\n";
+    if (grantExp)
+    {
+        meta << "net_mode," << g_netMode << "\ngrant_k," << g_grantK << "\nreq_file," << reqFile << "\nn_req,"
+             << g_reqs.size() << "\nest_ul0," << g_estUl << "\nest_dl," << g_estDl << "\nai_mean," << g_aiMean
+             << "\ndecel," << g_decel << "\ncoarse_lat," << g_coarseLat << "\ndrain," << drain << "\n";
+    }
     meta.close();
 
     std::ofstream ft(outDir + "/" + tag + "_bgts.csv");
@@ -822,6 +1231,34 @@ main(int argc, char* argv[])
         for (auto& r : g_answer)
         {
             fd << r.ue << "," << r.tTx << "," << r.tRx << "\n";
+        }
+    }
+    if (grantExp)
+    {
+        std::ofstream fg(outDir + "/" + tag + "_grant.csv");
+        fg.precision(9);
+        fg << "id,ue,bytes,t_req,dl,v,t_notify_rx,t_decide,t_grant_tx,t_grant_rx,t_upl_start,t_upl_end,t_slot_free,"
+              "t_ai_start,t_ai_end,t_reply_tx,t_reply_rx,coarse_at,outcome\n";
+        for (uint32_t id = 0; id < g_reqs.size(); ++id)
+        {
+            const Req& r = g_reqs[id];
+            std::string out;
+            if (g_netMode == "immediate")
+            {
+                out = r.tUplEnd >= 0 ? "uploaded" : "unfinished";
+            }
+            else if (r.tReplyRx >= 0)
+            {
+                out = r.kind == 1 ? "answer" : "coarse";
+            }
+            else
+            {
+                out = "unfinished";
+            }
+            fg << id << "," << r.ue << "," << r.bytes << "," << r.t << "," << r.dl << "," << r.v << ","
+               << r.tNotifyRx << "," << r.tDecide << "," << r.tGrantTx << "," << r.tGrantRx << "," << r.tUplStart
+               << "," << r.tUplEnd << "," << r.tSlotFree << "," << r.tAiStart << "," << r.tAiEnd << ","
+               << r.tReplyTx << "," << r.tReplyRx << "," << r.where << "," << out << "\n";
         }
     }
     std::cout << "done " << tag << " ul_rx=" << g_bgUlRxBytes * 8.0 / win / 1e6
