@@ -113,7 +113,7 @@ function build(S) {
       <div><span class="k"><b style="color:var(--ink)">${S.worlds[w].label}</b> · 마감 안 응답</span><span class="v main num" id="ot-${w}">–</span></div>
       <div><span class="k">완전 정지</span><span class="v num" id="fs-${w}">0</span></div>
       <div><span class="k">보행자 양보</span><span class="v num" id="pd-${w}">0</span></div>
-      <div><span class="k">추가 전송</span><span class="v num" id="x-${w}">+0%</span></div></div>`;
+      <div><span class="k">1대당 추가 전송</span><span class="v num" id="x-${w}">0.0</span></div></div>`;
     $("#pkh" + i).innerHTML = `${S.worlds[w].label} 패킷 기록`;
   });
   $("#roads").innerHTML = S.order.map(w => `<div><span>${S.worlds[w].label}</span><canvas id="rd-${w}"></canvas></div>`).join("");
@@ -144,7 +144,7 @@ ASK.onState(S => {
     $("#ot-" + w).textContent = ASK.pct(k.ontime_pct);
     $("#fs-" + w).textContent = k.full_stops; $("#fs-" + w).style.color = k.full_stops ? "var(--bad)" : "";
     $("#pd-" + w).textContent = k.stop_ped;
-    $("#x-" + w).textContent = "+" + k.extra_pct.toFixed(0) + "%";
+    $("#x-" + w).innerHTML = k.extra_per_veh.toFixed(1) + '<small style="font-size:22px;font-weight:600"> 건</small>';
     const lb = $("#lb-" + w); lb.style.height = (k.ontime_pct || 0) + "%"; lb.className = (k.ontime_pct ?? 100) < 95 ? "low" : "";
     $("#lvv-" + w).textContent = ASK.pct(k.ontime_pct);
     ASK.drawRoad($("#rd-" + w), S, w);

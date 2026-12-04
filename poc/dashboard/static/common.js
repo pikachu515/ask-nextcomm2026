@@ -63,6 +63,7 @@
       stop: modes.stop || 0, stop_ped: modes.stop_ped || 0,
       full_stops: st.full_stops || 0,
       extra_pct: base ? 100 * extra / base : 0, extra_copies: extra,
+      extra_per_veh: (st.judged || 0) + (st.pending || 0) ? extra / ((st.judged || 0) + (st.pending || 0)) : 0,
       resp_med_ms: st.resp_med_ms, aiq: s.aiq_len || 0,
     };
   };

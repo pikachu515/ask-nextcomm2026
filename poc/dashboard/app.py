@@ -366,6 +366,8 @@ class Hub:
             "delay_avg_s": st.get("delay_avg_s", 0.0), "resp_med_ms": st.get("resp_med_ms"),
             "msgs_base": base, "extra_copies": extra,
             "extra_pct": round(100 * extra / base, 1) if base else 0.0,
+            # 차량 1대당 두 경로 사본 수. 재전송이 줄면 분모도 줄어 흔들리는 extra_pct 대신 발표·화면에 쓴다
+            "extra_per_veh": round(extra / st.get("spawned", 0), 2) if st.get("spawned", 0) else 0.0,
             "retries": sends.get("retries", 0), "switch_resends": sends.get("switch_resends", 0), "rechecks": sends.get("rechecks", 0),
             "beacons": sends.get("beacons", 0), "probes": sends.get("probes", 0),
             "dup_dropped_vehicle": sends.get("dup_rx", 0), "dup_dropped_server": sc.get("dup_copies", 0),
@@ -427,7 +429,7 @@ def summary_markdown(summary, tl) -> str:
            row("평균 지체 [초/대]", lambda s: f"{s['delay_avg_s']:.2f}"),
            row("응답까지 걸린 시간 중앙값 [ms]", lambda s: s["resp_med_ms"]),
            row("질의·응답 메시지 (사본 제외)", lambda s: s["msgs_base"]),
-           row("추가 전송 (두 경로 사본)", lambda s: f"{s['extra_copies']}건 (+{s['extra_pct']:.1f}%)"),
+           row("추가 전송 (두 경로 사본)", lambda s: f"1대당 {s['extra_per_veh']:.1f}건 ({s['extra_copies']}건, 기본 메시지 대비 +{s['extra_pct']:.1f}%)"),
            row("재전송", lambda s: s["retries"]),
            row("상태 알림 / 경로 점검", lambda s: f"{s['beacons']} / {s['probes']}"),
            row("서버: AI 처리 / 축약 / 사전 알림", lambda s: f"{s['server']['ai_done']} / {s['server']['coarse']} / {s['server']['push']}"),
