@@ -111,7 +111,9 @@ python sim/deadline/hand_examples.py
 ```text
 ask-nextcomm2026/
 ├── proposal/
-│   └── ASK_아이디어_제안서.pdf     제출 아이디어 제안서 (10쪽)
+│   ├── ASK_아이디어_제안서.pdf     아이디어 제안서 (10쪽, 본선 반영본)
+│   ├── ASK_아이디어_제안서.docx    위 PDF의 Word 원본
+│   └── src/                        Word 문서를 만드는 스크립트와 그림
 ├── sim/
 │   ├── surge/                      요청 폭주 시 차로 점유
 │   ├── safelink/                   긴급 정보 이중 경로 전송
