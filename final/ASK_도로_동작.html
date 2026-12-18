@@ -1,0 +1,405 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>ASK 도로 동작 방식</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{--navy:#0f1e33;--ink:#1b2634;--mute:#6b7685;--panel:#edf1f6;--a:#f0a500;--s:#12a08a;--k:#2e6db4;--gray:#7d8794;--bad:#e03b3b;--ok:#17a34a}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:#d9dee5;overflow:hidden;font-family:"Malgun Gothic","맑은 고딕","Apple SD Gothic Neo",sans-serif;color:var(--ink)}
+#stage{position:absolute;width:1280px;height:720px;background:#fff;transform-origin:0 0}
+header{position:absolute;left:30px;right:30px;top:18px;height:64px;background:var(--panel);border-radius:6px;display:flex;align-items:center;padding:0 20px;gap:18px}
+header h1{margin:0;font-size:25px;font-weight:800;color:var(--navy);white-space:nowrap}
+header h1 span{color:var(--s)}
+#chips{display:flex;gap:6px;margin-left:auto}
+.chip{border:0;font:inherit;font-size:13px;font-weight:700;padding:6px 10px;border-radius:99px;background:#fff;color:var(--mute);cursor:pointer;white-space:nowrap}
+.chip.on{color:#fff}
+canvas{position:absolute;left:30px;top:94px;width:820px;height:600px;border-radius:6px}
+#side{position:absolute;left:870px;top:94px;width:380px;height:600px;display:flex;flex-direction:column}
+.badge{width:64px;height:64px;border-radius:50%;display:flex;align-items:center;justify-content:center;color:#fff;font-size:34px;font-weight:800;flex:none}
+#head{display:flex;gap:14px;align-items:center}
+#title{font-size:27px;font-weight:800;color:var(--navy);line-height:1.15}
+#sub{font-size:16px;font-weight:700;color:var(--mute);margin-top:3px}
+#body{margin:20px 0 0;padding:0 0 0 20px;font-size:17px;line-height:1.55}
+#body li{margin:0 0 10px}
+#body b{color:var(--navy)}
+#ev{margin-top:auto;background:var(--panel);border-radius:6px;padding:12px 14px;font-size:14px;line-height:1.5;color:var(--ink)}
+#ev .n{font-size:22px;font-weight:800;color:var(--navy);display:block}
+#ev small{color:var(--mute)}
+#ctl{display:flex;gap:8px;margin-top:12px}
+#ctl button{flex:1;font:inherit;font-size:15px;font-weight:700;border:0;border-radius:6px;padding:10px 0;background:var(--navy);color:#fff;cursor:pointer}
+#ctl button.alt{background:#fff;color:var(--navy);box-shadow:inset 0 0 0 2px var(--navy)}
+#note{position:absolute;left:30px;bottom:6px;font-size:12px;color:var(--mute)}
+</style>
+</head>
+<body>
+<div id="stage">
+  <header><h1><span>ASK</span> 도로에서 이렇게 동작합니다</h1><div id="chips"></div></header>
+  <canvas id="cv" width="1640" height="1200"></canvas>
+  <div id="side">
+    <div id="head"><div class="badge" id="badge">A</div><div><div id="title"></div><div id="sub"></div></div></div>
+    <ul id="body"></ul>
+    <div id="ev"></div>
+    <div id="ctl"><button class="alt" id="prev">◀ 이전</button><button class="alt" id="replay">↺ 다시</button><button id="next">다음 ▶</button></div>
+  </div>
+  <div id="note">설명용 예시 장면입니다. 차량 수·위치·속도는 동작 방식을 보이기 위한 것이며, 아래 수치는 팀 모의실험·PoC 결과입니다. 키보드 ← → 로 넘깁니다.</div>
+</div>
+<script>
+// ---------- 무대 맞춤 ----------
+const stage = document.getElementById("stage");
+function fit(){
+  const vw = document.documentElement.clientWidth, vh = document.documentElement.clientHeight, s = Math.min(vw/1280, vh/720);
+  stage.style.transformOrigin = "0 0"; stage.style.transform = `scale(${s})`;
+  stage.style.left = (vw - 1280*s)/2 + "px"; stage.style.top = (vh - 720*s)/2 + "px";
+}
+addEventListener("resize", fit); fit();
+
+const C = {navy:"#0f1e33", a:"#f0a500", s:"#12a08a", k:"#2e6db4", gray:"#7d8794", bad:"#e03b3b", ok:"#17a34a", warn:"#f07800"};
+const cv = document.getElementById("cv"), g = cv.getContext("2d");
+g.scale(2, 2);
+const W = 820, H = 600, cx = 410, cy = 300, HW = 60, STOP = 92;
+const TOWER = {x: 78, y: 62}, CTRL = {x: 745, y: 58}, RSU = {x: cx + 86, y: cy + 98};
+
+// ---------- 기본 도형 ----------
+function rr(x, y, w, h, r){ g.beginPath(); g.moveTo(x+r, y); g.arcTo(x+w, y, x+w, y+h, r); g.arcTo(x+w, y+h, x, y+h, r); g.arcTo(x, y+h, x, y, r); g.arcTo(x, y, x+w, y, r); g.closePath(); }
+function txt(s, x, y, o = {}){ g.font = `${o.w||700} ${o.size||13}px "Malgun Gothic",sans-serif`; g.fillStyle = o.color || C.navy; g.textAlign = o.align || "center"; g.textBaseline = "middle"; g.fillText(s, x, y); }
+function tag(x, y, s, bg, fg = "#fff", size = 12){
+  g.font = `700 ${size}px "Malgun Gothic",sans-serif`; const w = g.measureText(s).width + 14, h = size + 10;
+  rr(x - w/2, y - h/2, w, h, h/2); g.fillStyle = bg; g.fill(); txt(s, x, y + 0.5, {color: fg, size});
+}
+const lerp = (a, b, p) => a + (b - a) * p, clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const ease = p => p < .5 ? 2*p*p : 1 - Math.pow(-2*p + 2, 2)/2;
+
+// 차량 앞범퍼 위치: 접근 방향(ap)·차로(lane)·정지선까지 거리(d, 지나면 음수)
+function pose(ap, lane, d){
+  const o = 15 + 30*lane;
+  switch(ap){
+    case "S": return {x: cx + o, y: cy + STOP + d, a: -Math.PI/2};
+    case "N": return {x: cx - o, y: cy - STOP - d, a: Math.PI/2};
+    case "W": return {x: cx - STOP - d, y: cy + o, a: 0};
+    case "E": return {x: cx + STOP + d, y: cy - o, a: Math.PI};
+  }
+}
+function veh(p, color = "#f4f6f8", len = 28, wid = 15, edge = "#3b4552"){
+  const x = p.x - Math.cos(p.a)*len/2, y = p.y - Math.sin(p.a)*len/2;
+  g.save(); g.translate(x, y); g.rotate(p.a);
+  rr(-len/2, -wid/2, len, wid, 4); g.fillStyle = color; g.fill(); g.lineWidth = 1.2; g.strokeStyle = edge; g.stroke();
+  rr(len/2 - 10, -wid/2 + 2, 5, wid - 4, 1.5); g.fillStyle = "#26303c"; g.fill();
+  g.restore();
+  return {x, y};
+}
+// 정지선까지 다가가 멈췄다가(stopD) tGo에 출발
+function drive(t, d0, v, stopD = -1e9, tGo = null, v2 = 150){
+  const dApp = Math.max(stopD, d0 - v*t);
+  if (tGo === null || t < tGo) return dApp;
+  const dG = Math.max(stopD, d0 - v*tGo), s = t - tGo;
+  return dG - v2 * s * s / (s + 0.6);
+}
+function dot(a, b, t, t0, dur, col, r = 5){
+  if (t < t0 || t > t0 + dur) return false;
+  const p = (t - t0)/dur;
+  g.setLineDash([4, 4]); g.strokeStyle = col; g.globalAlpha = .55; g.lineWidth = 1.5;
+  g.beginPath(); g.moveTo(a.x, a.y); g.lineTo(b.x, b.y); g.stroke(); g.setLineDash([]); g.globalAlpha = 1;
+  g.beginPath(); g.arc(lerp(a.x, b.x, p), lerp(a.y, b.y, p), r, 0, 7); g.fillStyle = col; g.fill();
+  g.lineWidth = 2; g.strokeStyle = "#fff"; g.stroke();
+  return true;
+}
+function path2(pts, t, t0, dur, col){ // 두 구간을 이어 가는 메시지
+  const L1 = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y), L2 = Math.hypot(pts[2].x - pts[1].x, pts[2].y - pts[1].y), f = L1/(L1 + L2);
+  dot(pts[0], pts[1], t, t0, dur*f, col); dot(pts[1], pts[2], t, t0 + dur*f, dur*(1 - f), col);
+}
+
+// ---------- 배경: 교차로 ----------
+function road(opt = {}){
+  g.fillStyle = "#e4e9ee"; g.fillRect(0, 0, W, H);
+  g.fillStyle = "#cfd6de"; // 보도 테두리
+  g.fillRect(cx - HW - 8, 0, 2*HW + 16, H); g.fillRect(0, cy - HW - 8, W, 2*HW + 16);
+  g.fillStyle = "#3c434d";
+  g.fillRect(cx - HW, 0, 2*HW, H); g.fillRect(0, cy - HW, W, 2*HW);
+  // 차선
+  g.strokeStyle = "#f2c94c"; g.lineWidth = 1.6;
+  for (const s of [-1.6, 1.6]){
+    line(cx + s, 0, cx + s, cy - STOP); line(cx + s, cy + STOP, cx + s, H);
+    line(0, cy + s, cx - STOP, cy + s); line(cx + STOP, cy + s, W, cy + s);
+  }
+  g.strokeStyle = "rgba(255,255,255,.75)"; g.lineWidth = 1.4; g.setLineDash([12, 12]);
+  for (const s of [-30, 30]){
+    line(cx + s, 0, cx + s, cy - STOP); line(cx + s, cy + STOP, cx + s, H);
+    line(0, cy + s, cx - STOP, cy + s); line(cx + STOP, cy + s, W, cy + s);
+  }
+  g.setLineDash([]);
+  // 정지선 (차가 들어오는 쪽 절반)
+  g.strokeStyle = "#fff"; g.lineWidth = 3.5;
+  line(cx, cy + STOP, cx + HW, cy + STOP); line(cx - HW, cy - STOP, cx, cy - STOP);
+  line(cx - STOP, cy, cx - STOP, cy + HW); line(cx + STOP, cy - HW, cx + STOP, cy);
+  // 횡단보도
+  g.fillStyle = "rgba(255,255,255,.85)";
+  for (let k = -HW + 4; k < HW - 4; k += 11){
+    g.fillRect(cx + k, cy + HW + 6, 6, 20); g.fillRect(cx + k, cy - HW - 26, 6, 20);
+    g.fillRect(cx + HW + 6, cy + k, 20, 6); g.fillRect(cx - HW - 26, cy + k, 20, 6);
+  }
+  // 꺼진 신호등
+  for (const [x, y] of [[cx + HW + 14, cy + HW + 38], [cx - HW - 14, cy - HW - 38], [cx - HW - 38, cy + HW + 14], [cx + HW + 38, cy - HW - 14]]){
+    rr(x - 6, y - 15, 12, 30, 3); g.fillStyle = "#1b1f24"; g.fill();
+    for (let i = 0; i < 3; i++){ g.beginPath(); g.arc(x, y - 9 + 9*i, 3, 0, 7); g.fillStyle = "#4a515a"; g.fill(); }
+  }
+  if (opt.outage) tag(cx - HW - 80, cy - HW - 30, "정전 · 신호 꺼짐", "#1b1f24");
+  tower(opt.tower); control(opt.ctrl); rsu(opt.rsu);
+}
+function ctag(c, ap, lane, str, col){ // 옆 차로 차와 겹치지 않게
+  let x = c.x, y = c.y - 22;
+  if (ap === "N") x += lane ? -14 : 14;
+  if (ap === "S") x += lane ? 14 : -14;
+  if (ap === "W") y = c.y + (lane ? 22 : -22);
+  if (ap === "E") y = c.y + (lane ? -22 : 22);
+  tag(x, y, str, col);
+}
+function line(a, b, c, d){ g.beginPath(); g.moveTo(a, b); g.lineTo(c, d); g.stroke(); }
+function tower(state = "ok"){
+  const {x, y} = TOWER, col = state === "down" ? "#a3abb5" : C.navy;
+  g.strokeStyle = col; g.lineWidth = 2.2;
+  line(x, y - 22, x - 11, y + 16); line(x, y - 22, x + 11, y + 16); line(x - 7, y + 3, x + 7, y + 3);
+  for (const r of [9, 15]){ g.beginPath(); g.arc(x, y - 22, r, -2.4, -0.75); g.stroke(); }
+  if (state === "busy"){ const pul = (performance.now()/600) % 1; g.beginPath(); g.arc(x, y - 6, 22 + pul*14, 0, 7); g.strokeStyle = `rgba(224,59,59,${1 - pul})`; g.lineWidth = 3; g.stroke(); }
+  if (state === "down"){ g.strokeStyle = C.bad; g.lineWidth = 3; line(x - 12, y - 18, x + 12, y + 6); line(x + 12, y - 18, x - 12, y + 6); }
+  tag(x + 6, y + 34, "기지국 · 엣지 AI", col);
+}
+function control(state){
+  const {x, y} = CTRL;
+  rr(x - 18, y - 20, 36, 24, 3); g.fillStyle = C.gray; g.fill();
+  g.fillStyle = "#cfd6de"; g.fillRect(x - 14, y - 16, 28, 16); g.fillStyle = C.gray; g.fillRect(x - 3, y + 4, 6, 6);
+  g.beginPath(); g.arc(x, y - 8, 6, 0, 7); g.fillStyle = C.navy; g.fill();
+  tag(x, y + 26, "원격 관제사", C.gray);
+}
+function rsu(state = "ok"){
+  const {x, y} = RSU, col = state === "down" ? "#a3abb5" : C.s;
+  g.strokeStyle = col; g.lineWidth = 3; line(x, y + 16, x, y - 18);
+  rr(x - 9, y - 26, 18, 12, 2); g.fillStyle = col; g.fill();
+  g.lineWidth = 1.8; line(x + 5, y - 26, x + 9, y - 34);
+  if (state === "down"){ g.strokeStyle = C.bad; g.lineWidth = 3; line(x - 11, y - 30, x + 11, y - 8); line(x + 11, y - 30, x - 11, y - 8); }
+  tag(x + 30, y + 30, "교차로 장치(센서·RSU)", col);
+}
+function caption(s){ rr(14, H - 46, W - 28, 34, 6); g.fillStyle = "rgba(15,30,51,.88)"; g.fill(); txt(s, W/2, H - 29, {color: "#fff", size: 15}); }
+
+// ---------- 장면 ----------
+const STEPS = [];
+
+// 0. 기존 방식
+STEPS.push({chip: "기존 방식", badge: "?", color: C.gray, title: "기존 방식", sub: "모든 질문이 관제센터로",
+  body: ["정전으로 신호가 꺼지면 차량마다 <b>같은 질문</b>을 동시에 보냅니다.", "질문이 기지국과 관제센터 <b>한 곳에 몰려</b> 답이 늦어집니다.", "답을 기다리는 차들이 정지선에 서서 <b>도로를 막습니다.</b>"],
+  ev: `<span class="n">같은 사건 → 같은 질문 폭주</span>2025.12 샌프란시스코 광역 정전: 같은 확인 요청이 동시에 몰려 원격지원 대기 증가 <small>(Waymo 블로그)</small>`,
+  dur: 11,
+  draw(t){
+    road({outage: true, tower: t > 1.5 ? "busy" : "ok"});
+    const cars = []; let i = 0;
+    for (const ap of ["N", "E", "S", "W"]) for (const lane of [0, 1]) cars.push({ap, lane, d0: lane ? 215 : 150, i: i++});
+    const served = [{i: 0, t: 5.0}, {i: 5, t: 8.0}];
+    let queued = 0;
+    for (const c of cars){
+      const sv = served.find(s => s.i === c.i), tq = 0.4 + c.i*0.22;
+      const d = drive(t, c.d0, 60, 6, sv ? sv.t + 0.8 : null);
+      const p = pose(c.ap, c.lane, d); const ctr = veh(p, sv && t > sv.t ? "#d8f3e0" : "#f4f6f8");
+      path2([ctr, TOWER, CTRL], t, tq, 1.6, C.gray);
+      if (t > tq + 1.6 && !(sv && t > sv.t)) queued++;
+      if (sv && t > sv.t) dot(CTRL, ctr, t, sv.t - 0.6, 0.6, C.ok);
+      if (d > -40){
+        if (sv && t > sv.t) ctag(ctr, c.ap, c.lane, "✓", C.ok);
+        else if (t > tq) ctag(ctr, c.ap, c.lane, t > 3.5 ? "대기" : "?", t > 3.5 ? C.bad : C.a);
+      }
+    }
+    // 관제센터 대기열
+    for (let k = 0; k < queued; k++){ rr(CTRL.x - 58 + (k%4)*30, CTRL.y + 48 + Math.floor(k/4)*22, 26, 17, 3); g.fillStyle = C.a; g.fill(); txt("?", CTRL.x - 45 + (k%4)*30, CTRL.y + 57 + Math.floor(k/4)*22, {color: "#fff", size: 12}); }
+    if (queued) txt(`대기 ${queued}건`, CTRL.x, CTRL.y + 104, {color: C.bad, size: 14});
+    if (t > 1.5) tag(TOWER.x + 6, TOWER.y + 58, "혼잡", C.bad);
+    caption(t < 3.5 ? "신호가 꺼지자 모든 차가 같은 질문을 관제센터로 보냅니다" : "관제사가 한 건씩 답하는 동안 나머지 차들은 정지선에서 기다립니다");
+  }});
+
+// 1. A
+STEPS.push({chip: "A 먼저 답한다", badge: "A", color: C.a, title: "Ask · 먼저 답한다", sub: "교차로 장치가 공통 방송",
+  body: ["교차로 장치와 기지국 옆 AI가 관제사보다 <b>먼저</b> 질문을 받습니다.", "'신호 꺼짐'처럼 모두에게 같은 정보는 <b>한 번의 공통 방송</b>으로 끝냅니다.", "차량은 질문을 보내지 않고 <b>교대로 통과</b>합니다. 관제사에게 가는 질문이 없습니다."],
+  ev: `<span class="n">정전 시 차로 점유 2,853 → 919 차량·분</span>68% 감소 <small>· 가정값 기반 모의실험, 시드 100개</small>`,
+  dur: 12,
+  draw(t){
+    road({outage: true, rsu: "ok"});
+    const r = Math.max(0, (t - 1)*300);
+    if (t > 1 && r < 900){ g.beginPath(); g.arc(RSU.x, RSU.y - 20, r, 0, 7); g.strokeStyle = `rgba(240,165,0,${clamp(1 - r/900, 0, 1)})`; g.lineWidth = 5; g.stroke(); }
+    if (t > 1) tag(RSU.x + 150, RSU.y - 6, "공통 방송 1회: 신호 꺼짐 · 교대 통과", C.a, C.navy);
+    const order = ["N0", "E0", "S0", "W0", "N1", "E1", "S1", "W1"];
+    order.forEach((key, k) => {
+      const ap = key[0], lane = +key[1], d0 = lane ? 215 : 150;
+      const d = drive(t, d0, 60, 6, 2.4 + k*1.05, 160);
+      const p = pose(ap, lane, d); const ctr = veh(p, "#f4f6f8");
+      const got = Math.hypot(ctr.x - RSU.x, ctr.y - RSU.y + 20) < r;
+      if (d > -30) ctag(ctr, ap, lane, got ? "✓" : "…", got ? C.ok : C.gray);
+    });
+    txt("질문 0건", CTRL.x, CTRL.y + 56, {color: C.ok, size: 16}); txt("관제사에게 가지 않음", CTRL.x, CTRL.y + 76, {color: C.gray, size: 12});
+    caption(t < 2.5 ? "교차로 장치가 '신호 꺼짐'을 한 번 방송합니다" : "방송을 받은 차들은 질문 없이 정지 후 교대로 통과합니다");
+  }});
+
+// 2. S
+STEPS.push({chip: "S 마감 순서로", badge: "S", color: C.s, title: "Schedule · 마감 순서로", sub: "급한 차부터 답한다",
+  body: ["차량마다 <b>판단 마감시각</b>을 계산합니다.<br><span style='font-size:15px'>D = (L − d정지) / v − T검증</span>", "50km/h에서 정지선 <b>60m면 약 0.85초, 100m면 약 3.7초</b>입니다.", "무선 전송과 AI 처리를 <b>같은 마감 순서</b>로 처리하고, 마감 안에 못 답할 요청은 <b>미리 회신</b>해 감속하게 합니다."],
+  ev: `<span class="n">마감 안에 답을 받은 차량 49.6% → 96.2%</span>실제 UDP 통신 시연, 차량 240대 <small>· 무선 구간은 링크 에뮬레이터로 재현</small>`,
+  dur: 12,
+  draw(t){
+    road({tower: "ok"});
+    const X = pose("W", 0, drive(t, 120, 7)), Y = pose("E", 0, drive(t, 200, 7)), Zd = drive(t, 95, 12, 6);
+    const left = (D, tAns) => Math.max(0, D - Math.min(t, tAns)/4).toFixed(2);   // 화면은 실제의 1/4 속도
+    tag(W - 70, H - 66, "화면 속도 1/4", C.navy);
+    const Z = pose("N", 0, Zd);
+    const cx_ = veh(X, t > 2.6 ? "#d8f3e0" : "#f4f6f8"), cy_ = veh(Y, t > 5.4 ? "#d8f3e0" : "#f4f6f8"), cz = veh(Z, t > 2.3 ? "#ffe9cc" : "#f4f6f8");
+    dot(cy_, TOWER, t, 0.3, 0.7, C.s); dot(cz, TOWER, t, 0.6, 0.7, C.s); dot(cx_, TOWER, t, 0.9, 0.7, C.s);
+    // 차량 위 표시
+    tag(cx_.x, cx_.y - 22, t > 2.6 ? `✓ 마감 ${left(0.85, 2.6)}초 남기고 수신` : `X · 60m · 남은 ${left(0.85, 2.6)}초`, t > 2.6 ? C.ok : C.bad);
+    tag(cy_.x, cy_.y - 22, t > 5.4 ? `✓ 마감 ${left(3.7, 5.4)}초 남기고 수신` : `Y · 100m · 남은 ${left(3.7, 5.4)}초`, t > 5.4 ? C.ok : C.s);
+    tag(cz.x, cz.y - 22, t > 2.3 ? "확인 불가 → 감속·정지" : "Z · 답이 마감 뒤에 올 요청", t > 2.3 ? C.warn : C.gray);
+    dot(TOWER, cz, t, 1.9, 0.4, C.warn); dot(TOWER, cx_, t, 2.2, 0.4, C.s); dot(TOWER, cy_, t, 4.9, 0.5, C.s);
+    // 엣지 AI 대기열
+    const bx = 18, by = 118; rr(bx, by, 300, 150, 6); g.fillStyle = "rgba(255,255,255,.95)"; g.fill(); g.strokeStyle = C.s; g.lineWidth = 2; g.stroke();
+    const sorted = t > 1.7;
+    txt(sorted ? "엣지 AI 대기열 · 마감 순서" : "엣지 AI 대기열 · 도착 순서", bx + 150, by + 18, {color: C.s, size: 14});
+    const rows = [{k: "Y", s: "마감 3.7초", col: C.s}, {k: "Z", s: "마감 전 답 불가", col: C.gray}, {k: "X", s: "마감 0.85초", col: C.bad}];
+    const arrive = [0.3 + 0.7, 0.6 + 0.7, 0.9 + 0.7];
+    const target = {X: 0, Y: 1, Z: 2}, done = {Z: 2.3, X: 2.6, Y: 5.4};
+    rows.forEach((r0, i) => {
+      if (t < arrive[i]) return;
+      const p = ease(clamp((t - 1.7)/0.4, 0, 1)), row = lerp(i, target[r0.k], p);
+      const y = by + 38 + row*34, fin = t > done[r0.k];
+      rr(bx + 12, y, 276, 28, 4); g.fillStyle = fin ? "#eef1f4" : "#fff"; g.fill(); g.strokeStyle = fin ? "#d3d9e0" : r0.col; g.lineWidth = 1.5; g.stroke();
+      txt(r0.k, bx + 30, y + 14, {color: fin ? C.gray : r0.col, size: 15});
+      txt(r0.s, bx + 50, y + 14, {color: fin ? C.gray : C.navy, size: 13, align: "left"});
+      if (fin) txt(r0.k === "Z" ? "미리 회신" : "답함", bx + 272, y + 14, {color: r0.k === "Z" ? C.warn : C.ok, size: 12, align: "right"});
+    });
+    caption(t < 1.7 ? "질문이 도착한 순서대로라면 Y를 먼저 처리하는 동안 X가 마감을 넘깁니다" : t < 5.6 ? "마감이 급한 X를 먼저, 답이 늦을 Z에는 '확인 불가'를 미리 보내 감속시킵니다" : "모든 차가 자기 마감 안에 답을 받거나, 미리 멈출 준비를 합니다");
+  }});
+
+// 3. K 보행자
+function segRect(a, b, r){ // 선분 a-b가 사각형 r과 만나는지
+  for (let i = 0; i <= 40; i++){ const x = lerp(a.x, b.x, i/40), y = lerp(a.y, b.y, i/40); if (x > r.x && x < r.x + r.w && y > r.y && y < r.y + r.h) return true; }
+  return false;
+}
+STEPS.push({chip: "K 필요한 것만", badge: "K", color: C.k, title: "Know · 필요한 것만", sub: "가려진 차에만 보행자 정보",
+  body: ["버스에 가린 보행자는 뒤따르는 차가 <b>볼 수 없습니다.</b>", "교차로 센서가 보행자를 보고, <b>가려진 차량에만</b> 보행자 정보를 보냅니다.", "직접 보이거나 경로와 무관한 차에는 <b>보내지 않습니다.</b><br><span style='font-size:15px'>V = R·[η + (1−η)·<b style='color:#2e6db4'>O</b>]·N·U</span>"],
+  ev: `<span class="n">가려진 보행자 정보 누락 36.4% → 7.0%</span>약 5분의 1 <small>· 가정값 기반 모의실험, 시드 100개</small>`,
+  dur: 12,
+  draw(t){
+    road({rsu: "ok"});
+    // 보행자
+    const px = lerp(cx + 78, cx - 78, clamp((t - 0.8)/7.5, 0, 1)), py = cy + HW + 16;
+    // 버스 (오른쪽 차로, 정류 중)
+    const bus = pose("S", 1, 4), bc = veh(bus, "#5b6b80", 66, 22, "#2c3a4a");
+    const busR = {x: bc.x - 11, y: bc.y - 33, w: 22, h: 66};
+    tag(bc.x + 30, bc.y + 2, "버스", "#5b6b80");
+    // 센서 시야
+    g.beginPath(); g.moveTo(RSU.x, RSU.y - 20); g.arc(RSU.x, RSU.y - 20, 190, Math.PI*0.93, Math.PI*1.12); g.closePath(); g.fillStyle = "rgba(18,160,138,.14)"; g.fill();
+    // 차량 C (가려진 차)
+    const tGo = 8.2, d = drive(t, 230, 55, 8, tGo, 130), cp = pose("S", 0, d), cc = veh(cp, "#f4f6f8");
+    // 시야선
+    const hidden = segRect({x: cp.x, y: cp.y}, {x: px, y: py}, busR);
+    if (t > 0.8 && t < 8.3 && d > 0){
+      g.setLineDash([5, 5]); g.strokeStyle = hidden ? C.bad : C.ok; g.lineWidth = 1.6; line(cp.x, cp.y, px, py); g.setLineDash([]);
+      if (hidden) tag(lerp(cp.x, px, .55) - 46, lerp(cp.y, py, .55), "가려서 안 보임", C.bad);
+    }
+    // 보행자 그리기
+    g.beginPath(); g.arc(px, py, 6, 0, 7); g.fillStyle = "#ff8a00"; g.fill(); g.strokeStyle = "#fff"; g.lineWidth = 2; g.stroke();
+    if (t > 1.2 && t < 8.6){ g.beginPath(); g.arc(px, py, 12, 0, 7); g.strokeStyle = C.s; g.lineWidth = 2; g.stroke(); }
+    // 메시지: 가려진 차에만
+    dot({x: RSU.x, y: RSU.y - 20}, cc, t, 1.6, 0.5, C.k);
+    if (d > -30) tag(cc.x - 66, cc.y, t > 2.1 ? (t < tGo ? "가려진 보행자 · 정지" : "✓ 횡단 끝 · 진행") : "", t > 2.1 ? (t < tGo ? C.k : C.ok) : "rgba(0,0,0,0)");
+    // 관련 없는 차 D
+    const dd = drive(t, 200, 70), dp = pose("W", 1, dd), dc = veh(dp, "#f4f6f8");
+    if (dd > -60 && t > 1.6 && t < 4) tag(dc.x, dc.y - 22, "경로 무관 → 보내지 않음", C.gray);
+    caption(t < 2.1 ? "센서는 보행자를 보지만, 버스 뒤의 차는 보행자를 볼 수 없습니다" : t < tGo ? "가려진 차에만 보행자 정보를 보내 정지선 전에 멈추게 합니다" : "보행자가 지나간 뒤 차량이 출발합니다");
+  }});
+
+// 4. K SafeLink
+STEPS.push({chip: "급할 때 두 경로", badge: "K", color: C.k, title: "급할 때만 두 경로", sub: "SafeLink: 기지국 + 직접통신",
+  body: ["기지국 경로가 <b>혼잡하거나 마감이 급하면</b> 직접통신(PC5)으로 한 번 더 보냅니다.", "먼저 도착한 것을 쓰고, 뒤에 온 같은 메시지는 <b>ID로 중복 제거</b>합니다.", "급하지 않은 메시지는 <b>기지국 한 경로</b>로만 보냅니다."],
+  ev: `<span class="n">혼잡 속 긴급 정보 제시간 전달 53.9% → 96.2%</span>추가 전송은 항상 두 경로로 보낼 때의 1/4 <small>· 가정값 기반 모의실험</small>`,
+  dur: 10,
+  draw(t){
+    road({tower: "busy", rsu: "ok"});
+    tag(TOWER.x + 6, TOWER.y + 58, "경로 A 혼잡", C.bad);
+    const ud = drive(t, 170, 55, 10), up = pose("E", 0, ud), uc = veh(up, t > 1.7 ? "#dbe8f7" : "#f4f6f8");
+    const vd = drive(t, 210, 45), vp = pose("N", 1, vd), vc = veh(vp, "#f4f6f8");
+    // 긴급: 두 경로
+    g.save(); dot(TOWER, uc, t, 1.0, 4.0, C.bad, 5); g.restore();
+    dot({x: RSU.x, y: RSU.y - 20}, uc, t, 1.0, 0.6, C.k);
+    tag(lerp(RSU.x, uc.x, .5) + 40, lerp(RSU.y - 20, uc.y, .5), "경로 B 직접통신", C.k);
+    if (t > 1.6) tag(uc.x, uc.y - 22, t < 5.0 ? "✓ B로 먼저 수신 · 정지" : "A 사본 도착 → ID로 중복 제거", t < 5.0 ? C.k : C.gray);
+    else tag(uc.x, uc.y - 22, "긴급 · 마감 임박", C.bad);
+    // 급하지 않음: 한 경로
+    dot(TOWER, vc, t, 2.0, 3.0, C.s);
+    if (vd > -40) tag(vc.x + 62, vc.y, t > 5.0 ? "✓ 경로 A로 수신" : "급하지 않음 → 한 경로", t > 5.0 ? C.ok : C.gray);
+    caption(t < 1.6 ? "기지국이 혼잡한데 긴급 메시지의 마감이 임박했습니다" : t < 5 ? "직접통신 경로 B로 보낸 사본이 먼저 도착합니다" : "늦게 온 A 사본은 버리고, 급하지 않은 메시지는 한 경로만 씁니다");
+  }});
+
+// 5. 원격 관제사
+STEPS.push({chip: "원격 관제사", badge: "☎", color: C.gray, title: "원격 관제사", sub: "남은 질문만, 도로를 막은 차부터",
+  body: ["교차로 장치와 엣지 AI가 답하지 못한 <b>남은 질문만</b> 관제사에게 갑니다.", "관제사는 <b>도로를 막고 있는 차</b>부터 처리합니다.", "나머지 차들은 ASK의 답으로 <b>계속 흐릅니다.</b>"],
+  ev: `<span class="n">정지선 완전 정지 60 → 0대</span>실제 UDP 통신 시연, 차량 240대 <small>· 단일 실행</small>`,
+  dur: 11,
+  draw(t){
+    road({tower: "ok", rsu: "ok"});
+    // 장애물(낙하물)
+    for (let i = 0; i < 3; i++){ const x = cx - STOP + 30 + i*12, y = cy + 15; g.beginPath(); g.moveTo(x, y - 7); g.lineTo(x - 6, y + 7); g.lineTo(x + 6, y + 7); g.closePath(); g.fillStyle = "#ff7a00"; g.fill(); }
+    tag(cx - STOP + 42, cy + 34, "낙하물", "#ff7a00");
+    // 막힌 차 R
+    const go = 5.2; let rp;
+    if (t < go) rp = pose("W", 0, drive(t, 160, 55, 4));
+    else { const s = t - go, dd = 4 - 70*s*s/(s + 0.8), shift = clamp(s/1.4, 0, 1); rp = pose("W", 0, dd); rp.y += ease(shift)*30; }
+    const rc = veh(rp, t > go - 0.4 ? "#d8f3e0" : "#ffe1e1");
+    path2([rc, TOWER, CTRL], t, 1.6, 1.8, C.bad);
+    dot(CTRL, rc, t, go - 0.6, 0.6, C.ok);
+    if (rp.x < W - 20) tag(rc.x, rc.y - 22, t < 1.6 ? "?" : t < go - 0.6 ? "AI 판단 불가 → 관제사" : "✓ 옆 차로로 서행 우회", t < go - 0.6 ? C.bad : C.ok);
+    if (t > 3.4 && t < go){ rr(CTRL.x - 60, CTRL.y + 46, 120, 26, 4); g.fillStyle = C.bad; g.fill(); txt("도로 막은 차 · 1건", CTRL.x, CTRL.y + 59, {color: "#fff", size: 12}); }
+    // 계속 흐르는 차들
+    [["N", 0, 120, 0], ["S", 1, 180, 1.2], ["E", 1, 140, 2.6]].forEach(([ap, lane, d0, t0]) => {
+      const d = t > t0 ? drive(t - t0, d0, 90) : d0, p = pose(ap, lane, d), c = veh(p, "#f4f6f8");
+      if (d > -30) tag(c.x, c.y - 22, "✓", C.ok);
+    });
+    caption(t < 3.4 ? "AI가 판단하지 못한 질문 하나만 관제사에게 올라갑니다" : t < go ? "관제사는 도로를 막은 차부터 처리합니다" : "나머지 차들은 관제사를 거치지 않고 계속 흐릅니다");
+  }});
+
+// 6. 최종 판단은 차량
+STEPS.push({chip: "최종 판단", badge: "✔", color: C.s, title: "최종 판단은 차량이 한다", sub: "외부 정보는 조언일 뿐",
+  body: ["두 경로가 모두 끊겨 정보가 없으면, 차량은 <b>보수적으로 감속·정지</b>합니다.", "'확인 불가'는 <b>진입 허가가 아닙니다.</b>", "정지 후 <b>자체 센서로 확인</b>되는 범위에서만 서행 진입합니다."],
+  ev: `<span class="n">필요한 정보를, 제시간에</span>모든 데이터를 더 빠르게가 아니라, 판단에 필요한 정보를 한정된 통신·연산 자원 안에서 제시간에 전달합니다.`,
+  dur: 10,
+  draw(t){
+    road({tower: "down", rsu: "down"});
+    tag(TOWER.x + 6, TOWER.y + 58, "경로 A 단절", C.bad); tag(RSU.x - 4, RSU.y + 54, "경로 B 단절", C.bad);
+    const tGo = 6.2, d = drive(t, 230, 60, 6, tGo, 40), p = pose("S", 0, d), c = veh(p, t < tGo ? "#ffe9cc" : "#f4f6f8");
+    if (t > tGo){ g.beginPath(); g.moveTo(c.x, c.y - 14); g.arc(c.x, c.y - 14, 120, -Math.PI*0.75, -Math.PI*0.25); g.closePath(); g.fillStyle = "rgba(18,160,138,.13)"; g.fill(); }
+    if (d > -60) tag(c.x + 80, c.y, t < 2 ? "응답 없음" : t < tGo ? "정보 없음 → 감속·정지" : "자체 센서로 확인 → 서행", t < tGo ? C.warn : C.s);
+    caption(t < 2 ? "통신이 모두 끊겨 어떤 정보도 오지 않습니다" : t < tGo ? "확인되지 않으면 진입하지 않고 정지선에서 멈춥니다" : "자체 센서로 보이는 범위 안에서만 천천히 지나갑니다");
+  }});
+
+// ---------- 진행 ----------
+let cur = 0, t0 = performance.now(), auto = true;
+const chips = document.getElementById("chips");
+STEPS.forEach((s, i) => { const b = document.createElement("button"); b.className = "chip"; b.textContent = s.chip; b.onclick = () => go(i); chips.appendChild(b); });
+function go(i){
+  cur = (i + STEPS.length) % STEPS.length; t0 = performance.now();
+  const s = STEPS[cur];
+  const bd = document.getElementById("badge"); bd.textContent = s.badge; bd.style.background = s.color;
+  document.getElementById("title").textContent = s.title; document.getElementById("sub").textContent = s.sub;
+  document.getElementById("body").innerHTML = s.body.map(x => `<li>${x}</li>`).join("");
+  document.getElementById("ev").innerHTML = s.ev;
+  [...chips.children].forEach((b, k) => { b.classList.toggle("on", k === cur); b.style.background = k === cur ? s.color : "#fff"; });
+}
+document.getElementById("prev").onclick = () => go(cur - 1);
+document.getElementById("next").onclick = () => go(cur + 1);
+document.getElementById("replay").onclick = () => go(cur);
+addEventListener("keydown", e => { if (e.key === "ArrowRight" || e.key === " ") go(cur + 1); if (e.key === "ArrowLeft") go(cur - 1); });
+function frame(now){
+  const s = STEPS[cur]; let t = (now - t0)/1000;
+  if (t > s.dur + 1.2) { t0 = now; t = 0; }   // 장면을 반복 재생 (넘기기는 버튼·키보드)
+  g.clearRect(0, 0, W, H); s.draw(Math.min(t, s.dur));
+  requestAnimationFrame(frame);
+}
+go(0); requestAnimationFrame(frame);
+</script>
+</body>
+</html>
