@@ -355,7 +355,7 @@ STEPS.push({chip: "원격 관제사", badge: "☎", color: C.gray, title: "원�
     if (rp.x < W - 20) tag(rc.x, rc.y - 22, t < 1.6 ? "?" : t < go - 0.6 ? "AI 판단 불가 → 관제사" : "✓ 옆 차로로 서행 우회", t < go - 0.6 ? C.bad : C.ok);
     if (t > 3.4 && t < go){ rr(CTRL.x - 60, CTRL.y + 46, 120, 26, 4); g.fillStyle = C.bad; g.fill(); txt("도로 막은 차 · 1건", CTRL.x, CTRL.y + 59, {color: "#fff", size: 12}); }
     // 계속 흐르는 차들
-    [["N", 0, 120, 0], ["S", 1, 180, 1.2], ["E", 1, 140, 2.6]].forEach(([ap, lane, d0, t0]) => {
+    [["N", 0, 120, 0], ["S", 1, 180, 1.2], ["E", 1, 140, 5.4]].forEach(([ap, lane, d0, t0]) => {
       const d = t > t0 ? drive(t - t0, d0, 90) : d0, p = pose(ap, lane, d), c = veh(p, "#f4f6f8");
       if (d > -30) tag(c.x, c.y - 22, "✓", C.ok);
     });
